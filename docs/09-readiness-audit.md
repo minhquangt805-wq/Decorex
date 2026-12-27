@@ -48,10 +48,10 @@ No additional immediate user decision blocks Gate G1 approval or Phase 1 neutral
 
 | Gate | Evidence required | Current status |
 |---|---|---|
-| G0 planning handoff | Read baseline, requirements, workflows, operational lifecycle and audit; identify contradictions | **Complete** (baseline audited; `README.md` status contradiction documented and fixed) |
-| G1 engineering design | `04–07` and `10` authored, traceable to FRs, review findings `A01–A14` covered and open decisions `O01–O10` fenced | **Draft complete — awaiting User G1 review & approval** (no application code generated) |
-| G2 foundation | Repository, CI, DB migrations, identity/authorization and test adapters validated against bounded task (`WP-01`–`WP-03`) | Not started (blocked on Gate G1 approval) |
-| G3 end-to-end commerce | Automated and manual acceptance tests for ordinary/backorder/custom/mixed flows, payment/stock/shipping and exception paths | Not started |
+| G0 planning handoff | Read baseline, requirements, workflows, operational lifecycle and audit; identify contradictions | **Complete** (baseline audited; `README.md` status contradiction fixed; repo governance established on `docs/engineering-spec`) |
+| G1 engineering design | `04–07` and `10` authored, traceable to FRs, review findings `A01–A14` covered and open decisions `O01–O10` fenced; updated for ASP.NET Core Web API (.NET 10) + future Next.js/React/TS frontend (UI deferred, no Blazor) | **Approved for Backend Foundation** (`ADR-01` updated to Web API + deferred Next.js frontend) |
+| G2 foundation | Repository, Docker Compose, DB migrations, identity/authorization, OpenAPI, seed data and test adapters validated | In progress (backend foundation milestone `v0.1.0-backend-foundation`) |
+| G3 end-to-end commerce | Automated integration & E2E API tests for ordinary/backorder/custom/mixed flows, payment/stock/shipping and exception paths | In progress (API E2E with test adapters) |
 | G4 live readiness | Real seller setup, authorized provider tests (GHN/SePay/Email/AI), legal/policy approval, backup/restore and operational handover | Not verified |
 
 The first agent performed G0–G1 only and did not generate application code. Once the user explicitly approves Gate G1, subsequent execution proceeds one bounded work package at a time starting with `WP-01` in `docs/07-implementation-plan.md`, preserving decisions, running real tests, and reporting actual evidence and blockers.

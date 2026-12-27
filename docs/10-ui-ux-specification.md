@@ -1,6 +1,6 @@
 # 10 · UI/UX Specification, Route Inventory & Review Parity
 
-Version 1.0 — 2026-12-27. Status: **Engineering Proposal (`[E]`)** resolving `A08`, `A09`, `A11`, `A12` from `docs/09-readiness-audit.md` and `FR-04`, `FR-24`, `FR-34`, `FR-35`, `FR-37`.
+Version 1.1 — 2026-12-27. Status: **Deferred Frontend Reference (`[E]`)** — Visual UI design and frontend implementation are explicitly **deferred** to a separate **Next.js + React + TypeScript** frontend (no Blazor). This document serves as the behavioral and accessibility contract alongside `docs/FRONTEND_INTEGRATION.md` and the OpenAPI specification.
 
 ---
 
