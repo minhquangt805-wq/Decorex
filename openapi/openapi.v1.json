@@ -1465,6 +1465,91 @@
         }
       }
     },
+    "/api/v1/media": {
+      "post": {
+        "tags": [
+          "15. Private Media Gateway (ADR-06)"
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "scope": {
+                    "$ref": "#/components/schemas/MediaAccessScope"
+                  },
+                  "relatedEntityId": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              },
+              "encoding": {
+                "file": {
+                  "style": "form"
+                },
+                "scope": {
+                  "style": "form"
+                },
+                "relatedEntityId": {
+                  "style": "form"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaAssetDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaAssetDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaAssetDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/media/{mediaId}": {
+      "get": {
+        "tags": [
+          "15. Private Media Gateway (ADR-06)"
+        ],
+        "parameters": [
+          {
+            "name": "mediaId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/v1/owner/sellers": {
       "get": {
         "tags": [
@@ -4442,6 +4527,54 @@
         },
         "additionalProperties": false
       },
+      "MediaAccessScope": {
+        "enum": [
+          "PublicCatalog",
+          "PrivateCustomRequest",
+          "PrivateAfterSales",
+          "PrivateShipmentProof",
+          "PublicReview"
+        ],
+        "type": "string"
+      },
+      "MediaAssetDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/MediaAccessScope"
+          },
+          "relatedEntityId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "fileName": {
+            "type": "string",
+            "nullable": true
+          },
+          "contentType": {
+            "type": "string",
+            "nullable": true
+          },
+          "sizeBytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "downloadUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "uploadedAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
       "MembershipSummaryDto": {
         "type": "object",
         "properties": {
@@ -6023,6 +6156,9 @@
     },
     {
       "name": "14. CMS, Policies, Analytics, Audit & Read-Only AI"
+    },
+    {
+      "name": "15. Private Media Gateway (ADR-06)"
     },
     {
       "name": "2. Owner Account Administration"

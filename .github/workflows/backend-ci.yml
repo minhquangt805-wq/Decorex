@@ -1,0 +1,45 @@
+name: Backend CI (.NET 10 + PostgreSQL 16)
+
+on:
+  push:
+    branches: [ main, "feat/**", "feature/**", "fix/**", "refactor/**", "test/**" ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_dev_only
+          POSTGRES_DB: decorex_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore dependencies
+        run: dotnet restore Decorex.slnx
+
+      - name: Build solution
+        run: dotnet build Decorex.slnx --no-restore --configuration Release
+
+      - name: Run xUnit + PostgreSQL integration tests
+        env:
+          DECOREX_TEST_CONNECTION: Host=127.0.0.1;Port=5432;Database=decorex_test;Username=postgres;Password=postgres_dev_only
+        run: dotnet test Decorex.slnx --no-build --configuration Release --verbosity normal
