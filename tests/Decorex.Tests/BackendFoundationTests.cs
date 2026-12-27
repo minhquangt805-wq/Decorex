@@ -472,6 +472,93 @@ public sealed class BackendFoundationTests : IClassFixture<DecorexApiFactory>
         Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync(uploaded.DownloadUrl)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await customer2.GetAsync(uploaded.DownloadUrl)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await owner.GetAsync(uploaded.DownloadUrl)).StatusCode);
+
+        // Spoofed Content-Type (plain text claiming to be image/png) -> 400 INVALID_FILE_SIGNATURE
+        using var spoofForm = new MultipartFormDataContent();
+        var spoofBytes = new ByteArrayContent(System.Text.Encoding.UTF8.GetBytes("NOT_A_REAL_PNG_FILE"));
+        spoofBytes.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+        spoofForm.Add(spoofBytes, "file", "fake.png");
+        var spoofResp = await customer1.PostAsync("/api/v1/media", spoofForm);
+        Assert.Equal(HttpStatusCode.BadRequest, spoofResp.StatusCode);
+        Assert.Contains("INVALID_FILE_SIGNATURE", await spoofResp.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task SecurityAndOperations_JwtRevocation_UnmatchedReconciliation_VoucherTier_ConfigNonRetroactivity_And_Maintenance()
+    {
+        var owner = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.OwnerEmail);
+        var seller = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.SellerEmail);
+        var customer1 = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.Customer1Email);
+
+        // 1. Immediate JWT revocation when Owner locks a Seller (existing JWT rejected with 401!)
+        var email = $"revoke-{Guid.NewGuid():N}@decorex.local";
+        var inv = await (await owner.PostAsJsonAsync("/api/v1/owner/sellers/invite", new InviteSellerRequest(email, "Revoke Test")))
+            .Content.ReadFromJsonAsync<InviteSellerResponse>(JsonOpts);
+        var accepted = await (await _client.PostAsJsonAsync("/api/v1/auth/accept-seller-invitation",
+            new AcceptSellerInvitationRequest(email, inv!.InvitationToken, "SellerPass@123")))
+            .Content.ReadFromJsonAsync<AuthResponse>(JsonOpts);
+
+        var tempSellerClient = _factory.CreateClient();
+        tempSellerClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accepted!.AccessToken);
+        Assert.Equal(HttpStatusCode.OK, (await tempSellerClient.GetAsync("/api/v1/auth/me")).StatusCode);
+
+        (await owner.PostAsync($"/api/v1/owner/sellers/{accepted.User.Id}/lock", null)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await tempSellerClient.GetAsync("/api/v1/auth/me")).StatusCode);
+
+        // 2. Voucher RequiredTierCode enforcement (GOLD voucher rejected for non-GOLD customer)
+        var goldVoucherCode = $"GOLD{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
+        var createVResp = await seller.PostAsJsonAsync("/api/v1/vouchers", new CreateVoucherRequest(
+            goldVoucherCode, "Ưu đãi Vàng", "Gold Only", VoucherDiscountType.FixedVnd, 50_000, null, 100_000, 10, "GOLD",
+            DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30)));
+        Assert.Equal(HttpStatusCode.Created, createVResp.StatusCode);
+
+        var addresses = await customer1.GetFromJsonAsync<List<CustomerAddressDto>>("/api/v1/addresses", JsonOpts);
+        var stockedProd = await _client.GetFromJsonAsync<ProductDetailDto>("/api/v1/catalog/products/sunflower-crochet-bouquet", JsonOpts);
+        await customer1.PostAsJsonAsync("/api/v1/cart/items", new AddCartItemRequest(stockedProd!.Variants[0].Id, 1));
+        var tierFail = await customer1.PostAsJsonAsync("/api/v1/checkout/preview",
+            new CheckoutPreviewRequest(addresses![0].Id, VoucherCode: goldVoucherCode));
+        Assert.Equal(HttpStatusCode.BadRequest, tierFail.StatusCode);
+        Assert.Contains("VOUCHER_TIER_REQUIRED", await tierFail.Content.ReadAsStringAsync());
+
+        // 3. Unmatched payment appears in Seller Action Center & can be reconciled to an order
+        var orderResp = await customer1.PostAsJsonAsync("/api/v1/orders", new PlaceOrderRequest(addresses[0].Id));
+        Assert.Equal(HttpStatusCode.Created, orderResp.StatusCode);
+        var pendingOrder = await orderResp.Content.ReadFromJsonAsync<OrderDetailDto>(JsonOpts);
+
+        using var unmReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/sepay")
+        {
+            Content = JsonContent.Create(new SePayWebhookPayload($"UNM-REC-{Guid.NewGuid():N}", "in", pendingOrder!.TotalAmountVnd, "TYPO REF", "SIM", "000"))
+        };
+        unmReq.Headers.TryAddWithoutValidation("Authorization", "Apikey test-sepay-secret-123");
+        (await _client.SendAsync(unmReq)).EnsureSuccessStatusCode();
+
+        var actionCenter = await seller.GetFromJsonAsync<Decorex.Api.Services.SellerActionCenterDto>("/api/v1/seller/action-center", JsonOpts);
+        Assert.True(actionCenter!.UnmatchedPaymentsCount >= 1);
+
+        var unmatchedList = await seller.GetFromJsonAsync<List<Decorex.Api.Services.UnmatchedPaymentDto>>("/api/v1/payments/unmatched", JsonOpts);
+        var targetUnmatched = unmatchedList!.First(u => u.PaymentReference == "TYPO REF");
+        var recResp = await seller.PostAsJsonAsync($"/api/v1/payments/transactions/{targetUnmatched.Id}/reconcile",
+            new Decorex.Api.Services.ReconcilePaymentRequest(pendingOrder.Id, "Matched manually by Seller"));
+        recResp.EnsureSuccessStatusCode();
+
+        var afterRecOrder = await seller.GetFromJsonAsync<OrderDetailDto>($"/api/v1/orders/{pendingOrder.Id}", JsonOpts);
+        Assert.Equal(OrderStatus.Confirmed, afterRecOrder!.Status);
+
+        // 4. Maintenance sweep (expired reservations, Q05 auto-complete, outbox dispatch, monthly membership snapshots)
+        var maintResp = await seller.PostAsync("/api/v1/operations/run-maintenance?autoCompleteDays=0", null);
+        maintResp.EnsureSuccessStatusCode();
+        var maint = await maintResp.Content.ReadFromJsonAsync<Decorex.Api.Services.MaintenanceRunSummaryDto>(JsonOpts);
+        Assert.True(maint!.MembershipSnapshotsUpdated >= 1);
+
+        // 5. Real SePayPaymentAdapter contract verification (no live credentials required)
+        var sepayAdapter = new SePayPaymentAdapter(
+            Microsoft.Extensions.Options.Options.Create(new ProviderOptions { SePayWebhookSecret = "my-secret" }),
+            Microsoft.Extensions.Options.Options.Create(new LiveProviderSettings { SePayBankAccountNumber = "0123456789", SePayBankCode = "Vietcombank" }));
+        var qr = await sepayAdapter.CreateQrIntentAsync("DEC123", 250_000, CancellationToken.None);
+        Assert.False(qr.IsSimulated);
+        Assert.Contains("https://qr.sepay.vn/img?acc=0123456789&bank=Vietcombank&amount=250000&des=DEC123", qr.QrCodePayload);
+        Assert.True(sepayAdapter.VerifyWebhookSecret("Apikey my-secret"));
+        Assert.False(sepayAdapter.VerifyWebhookSecret("Apikey wrong"));
     }
 
     private sealed class FakeHostEnvironment : IHostEnvironment

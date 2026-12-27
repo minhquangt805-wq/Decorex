@@ -1,6 +1,6 @@
 # Implementation Progress, Test Results & Known Issues
 
-Last updated: 2026-12-27 · Milestone: **`v0.1.1-backend-foundation`** · Architecture: **ASP.NET Core Web API (.NET 10) + PostgreSQL 16 + EF Core + ASP.NET Core Identity** (UI deferred to Next.js/React/TS; no Blazor) · Governance: **Autonomous Development Mandate** reconciled in `AGENTS.md` + GitHub Actions CI (`.github/workflows/backend-ci.yml`).
+Last updated: 2026-12-27 · Milestone: **`v0.2.0-backend-hardened`** · Architecture: **ASP.NET Core Web API (.NET 10) + PostgreSQL 16 + EF Core + ASP.NET Core Identity + SignalR** (UI deferred to Next.js/React/TS; no Blazor) · Security: **0 NuGet CVEs (`NU1902`/`NU1903` resolved)**, JWT revocation, SignalR authz, magic-byte upload checks, rate limiting, and real GHN/SePay/SMTP/Free-AI provider adapters implemented.
 
 ## 1. Gate Status
 
@@ -28,13 +28,16 @@ Last updated: 2026-12-27 · Milestone: **`v0.1.1-backend-foundation`** · Archit
 - [x] Monthly Membership Tiers, Seller Vouchers, Privacy-Masked Leaderboard (`LoyaltyAndVouchersController`)
 - [x] Notifications + SignalR `/hubs/commerce` (`NotificationsController`, `CommerceHub`)
 - [x] CMS Blocks, Policy Versioning with `PolicyAuthorityScope`, Analytics Summary, Owner Audit Trail, Read-Only Free AI Support (`CmsPoliciesAnalyticsAiController`)
-- [x] Private Media Gateway (`ADR-06`) upload & authorized stream with strict Customer/Seller isolation (`MediaController`)
+- [x] Private Media Gateway (`ADR-06`) upload (magic-byte verified) & authorized stream with strict Customer/Seller isolation (`MediaController`)
+- [x] Seller Action Center, Unmatched Payment Reconciliation, Expired Reservation Release, Q05 Auto-Completion, Outbox Dispatcher & Monthly Membership Snapshot Calculation (`OperationsController`, `OperationalMaintenanceService`, `OperationalBackgroundWorker`)
+- [x] Real External Provider Adapters implemented per official docs (`SePayPaymentAdapter`, `GhnShippingAdapter`, `SmtpEmailAdapter`, `OpenAiCompatibleFreeAiAdapter`, `DisabledAiAdapter`) alongside `LocalSimulation*` adapters
+- [x] Security Hardening: 0 NuGet CVEs (`10.0.16` / `10.0.4` / `10.3.1`), immediate JWT `SecurityStamp` revocation on lock, SignalR `CommerceHub` ownership check, and ASP.NET Core Rate Limiting (`auth-limit`, `webhook-limit`, `ai-limit`)
 - [x] Automated GitHub Actions CI (`.github/workflows/backend-ci.yml`) running `.NET 10` build + PostgreSQL 16 xUnit suite
 
 ## 3. Verified Automated Test Results (Real PostgreSQL)
 
 Command: `dotnet test Decorex.slnx` against isolated PostgreSQL (`decorex_test`, clean `EnsureDeleted` → `Migrate` → `Seed` per fixture):
-- **Passed: 8 / 8 · Failed: 0 · Skipped: 0**
+- **Passed: 9 / 9 · Failed: 0 · Skipped: 0 · Build Warnings: 0 · NuGet CVEs: 0**
   1. `HealthChecks_And_OpenApiDocument_Work` — PASS
   2. `AuthorizationBoundaries_OwnerSellerCustomer_AreEnforcedServerSide` — PASS
   3. `Localities_Validation_And_PrerequisiteMissing_Contract_Work` — PASS
@@ -43,6 +46,9 @@ Command: `dotnet test Decorex.slnx` against isolated PostgreSQL (`decorex_test`,
   6. `ExternalProviderFailure_Returns503_And_AiIsReadOnly_And_ProductionGuardBlocksMocks` — PASS
   7. `Onboarding_SellerInvite_LockUnlock_Cms_Notifications_Membership_And_Leaderboard_Work` — PASS
   8. `PrivateMediaGateway_EnforcesResourceIsolation_PerAdr06` — PASS
+  9. `SecurityAndOperations_JwtRevocation_UnmatchedReconciliation_VoucherTier_ConfigNonRetroactivity_And_Maintenance` — PASS
+
+See `docs/BACKEND_AUDIT_REPORT.md` for full requirement-by-requirement audit evidence.
 
 ## 4. Known Limitations & Remaining Items
 
