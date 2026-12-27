@@ -5,6 +5,7 @@ using Decorex.Api.Shared;
 using Decorex.Api.Shared.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace Decorex.Api.Controllers;
 
@@ -148,6 +149,7 @@ public sealed class CmsPoliciesAnalyticsAiController : ControllerBase
 
     [HttpPost("ai/ask")]
     [AllowAnonymous]
+    [EnableRateLimiting("ai-limit")]
     public async Task<ActionResult<AiSupportQueryResponse>> AskAi([FromBody] AiSupportQueryRequest req, CancellationToken ct) =>
         Ok(await _service.AskAiSupportAsync(req, ct));
 }

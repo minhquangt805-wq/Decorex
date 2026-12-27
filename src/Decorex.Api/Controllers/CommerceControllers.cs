@@ -6,6 +6,7 @@ using Decorex.Api.Shared;
 using Decorex.Api.Shared.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace Decorex.Api.Controllers;
 
@@ -104,6 +105,7 @@ public sealed class WebhooksController : ControllerBase
 
     [HttpPost("sepay")]
     [AllowAnonymous]
+    [EnableRateLimiting("webhook-limit")]
     [ProducesResponseType(typeof(WebhookProcessingResult), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<WebhookProcessingResult>> ReceiveSePayWebhook(
@@ -171,4 +173,10 @@ public sealed class ShipmentsAndAfterSalesController : ControllerBase
         var created = await _service.CreateAndExecuteRefundAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!, req, ct);
         return StatusCode(StatusCodes.Status201Created, created);
     }
+
+    [HttpPost("refunds/{refundId:guid}/confirm-payout")]
+    [Authorize(Policy = AppPolicies.SellerOnly)]
+    public async Task<ActionResult<RefundRecordDto>> ConfirmManualRefundPayout(
+        Guid refundId, [FromQuery] string externalReference, CancellationToken ct) =>
+        Ok(await _service.ConfirmManualRefundPayoutAsync(refundId, externalReference, ct));
 }

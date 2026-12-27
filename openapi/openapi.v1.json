@@ -740,6 +740,53 @@
         }
       }
     },
+    "/api/v1/refunds/{refundId}/confirm-payout": {
+      "post": {
+        "tags": [
+          "10. Shipping, COD Settlement & After-Sales Refunds"
+        ],
+        "parameters": [
+          {
+            "name": "refundId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "externalReference",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundRecordDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundRecordDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundRecordDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/reviews/product/{productId}": {
       "get": {
         "tags": [
@@ -1546,6 +1593,179 @@
         "responses": {
           "200": {
             "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/seller/action-center": {
+      "get": {
+        "tags": [
+          "16. Seller Operations, Reconciliation & Maintenance"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerActionCenterDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerActionCenterDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerActionCenterDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/payments/unmatched": {
+      "get": {
+        "tags": [
+          "16. Seller Operations, Reconciliation & Maintenance"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UnmatchedPaymentDto"
+                  }
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UnmatchedPaymentDto"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UnmatchedPaymentDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/payments/transactions/{transactionId}/reconcile": {
+      "post": {
+        "tags": [
+          "16. Seller Operations, Reconciliation & Maintenance"
+        ],
+        "parameters": [
+          {
+            "name": "transactionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconcilePaymentRequest"
+              }
+            },
+            "text/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconcilePaymentRequest"
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconcilePaymentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnmatchedPaymentDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnmatchedPaymentDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnmatchedPaymentDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/operations/run-maintenance": {
+      "post": {
+        "tags": [
+          "16. Seller Operations, Reconciliation & Maintenance"
+        ],
+        "parameters": [
+          {
+            "name": "autoCompleteDays",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 7
+            }
+          },
+          {
+            "name": "yearMonth",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintenanceRunSummaryDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintenanceRunSummaryDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaintenanceRunSummaryDto"
+                }
+              }
+            }
           }
         }
       }
@@ -4527,6 +4747,28 @@
         },
         "additionalProperties": false
       },
+      "MaintenanceRunSummaryDto": {
+        "type": "object",
+        "properties": {
+          "reservationsReleased": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "ordersAutoCompleted": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "outboxMessagesDispatched": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "membershipSnapshotsUpdated": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
       "MediaAccessScope": {
         "enum": [
           "PublicCatalog",
@@ -5407,6 +5649,20 @@
         },
         "additionalProperties": false
       },
+      "ReconcilePaymentRequest": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "notes": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
       "RecordCodCollectionRequest": {
         "type": "object",
         "properties": {
@@ -5597,6 +5853,36 @@
           "createdAtUtc": {
             "type": "string",
             "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SellerActionCenterDto": {
+        "type": "object",
+        "properties": {
+          "unmatchedPaymentsCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pendingCustomRequestsCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "openAfterSalesCasesCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pendingCodRemittancesCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "lowStockVariantsCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "expiredReservationsPendingRelease": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false
@@ -5811,6 +6097,39 @@
             "type": "string",
             "format": "uuid",
             "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "UnmatchedPaymentDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "providerName": {
+            "type": "string",
+            "nullable": true
+          },
+          "providerTransactionId": {
+            "type": "string",
+            "nullable": true
+          },
+          "paymentReference": {
+            "type": "string",
+            "nullable": true
+          },
+          "amountVnd": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "isSimulated": {
+            "type": "boolean"
+          },
+          "receivedAtUtc": {
+            "type": "string",
+            "format": "date-time"
           }
         },
         "additionalProperties": false
@@ -6159,6 +6478,9 @@
     },
     {
       "name": "15. Private Media Gateway (ADR-06)"
+    },
+    {
+      "name": "16. Seller Operations, Reconciliation & Maintenance"
     },
     {
       "name": "2. Owner Account Administration"

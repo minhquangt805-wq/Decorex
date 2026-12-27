@@ -1,5 +1,7 @@
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json.Serialization;
+using System.Threading.RateLimiting;
 using Decorex.Api.Data;
 using Decorex.Api.Domain.Entities;
 using Decorex.Api.Services;
@@ -110,6 +112,23 @@ builder.Services.AddAuthentication(options =>
                     context.Token = accessToken;
                 }
                 return Task.CompletedTask;
+            },
+            OnTokenValidated = async context =>
+            {
+                // Enforce immediate session revocation when account is locked or password changed (ADR-08)
+                var userId = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+                var tokenStamp = context.Principal?.FindFirstValue("security_stamp");
+                if (string.IsNullOrWhiteSpace(userId))
+                {
+                    context.Fail("Missing user identifier.");
+                    return;
+                }
+                var userManager = context.HttpContext.RequestServices.GetRequiredService<UserManager<ApplicationUser>>();
+                var user = await userManager.FindByIdAsync(userId);
+                if (user is null || !user.IsActive || !string.Equals(user.SecurityStamp, tokenStamp, StringComparison.Ordinal))
+                {
+                    context.Fail("Session has been revoked or account is inactive.");
+                }
             }
         };
     });
@@ -173,20 +192,63 @@ builder.Services.AddSignalR();
 builder.Services.AddHealthChecks()
     .AddNpgSql(connectionString, name: "postgresql", tags: new[] { "ready" });
 
-// External Provider Adapters (Development Simulation; blocked in Production)
+// External Provider Adapters (dynamic mode selection; LocalSimulation blocked in Production)
 builder.Services.Configure<ProviderOptions>(builder.Configuration.GetSection(ProviderOptions.SectionName));
+builder.Services.Configure<LiveProviderSettings>(builder.Configuration.GetSection("LiveProviders"));
 builder.Services.AddSingleton<SimulationFaultInjector>();
-builder.Services.AddScoped<IPaymentProvider, LocalSimulationPaymentAdapter>();
-builder.Services.AddScoped<IShippingProvider, LocalSimulationGhnAdapter>();
-builder.Services.AddSingleton<IEmailSender, LocalSimulationEmailAdapter>();
-builder.Services.AddScoped<IAiProvider, LocalSimulationReadOnlyAiAdapter>();
+builder.Services.AddHttpClient<GhnShippingAdapter>();
+builder.Services.AddHttpClient<OpenAiCompatibleFreeAiAdapter>();
 
-// Application Services
+var paymentMode = builder.Configuration["Providers:PaymentMode"] ?? "LocalSimulation";
+if (string.Equals(paymentMode, "SePay", StringComparison.OrdinalIgnoreCase))
+    builder.Services.AddScoped<IPaymentProvider, SePayPaymentAdapter>();
+else
+    builder.Services.AddScoped<IPaymentProvider, LocalSimulationPaymentAdapter>();
+
+var shippingMode = builder.Configuration["Providers:ShippingMode"] ?? "LocalSimulation";
+if (string.Equals(shippingMode, "Ghn", StringComparison.OrdinalIgnoreCase))
+    builder.Services.AddScoped<IShippingProvider, GhnShippingAdapter>();
+else
+    builder.Services.AddScoped<IShippingProvider, LocalSimulationGhnAdapter>();
+
+var emailMode = builder.Configuration["Providers:EmailMode"] ?? "LocalSimulation";
+if (string.Equals(emailMode, "Smtp", StringComparison.OrdinalIgnoreCase))
+    builder.Services.AddScoped<IEmailSender, SmtpEmailAdapter>();
+else
+    builder.Services.AddSingleton<IEmailSender, LocalSimulationEmailAdapter>();
+
+var aiMode = builder.Configuration["Providers:AiMode"] ?? "LocalSimulation";
+if (string.Equals(aiMode, "OpenAiCompatibleFree", StringComparison.OrdinalIgnoreCase))
+    builder.Services.AddScoped<IAiProvider, OpenAiCompatibleFreeAiAdapter>();
+else if (string.Equals(aiMode, "Disabled", StringComparison.OrdinalIgnoreCase))
+    builder.Services.AddScoped<IAiProvider, DisabledAiAdapter>();
+else
+    builder.Services.AddScoped<IAiProvider, LocalSimulationReadOnlyAiAdapter>();
+
+// Rate Limiting (auth, webhooks, AI)
+var authPermitLimit = builder.Configuration.GetValue("RateLimiting:AuthPermitLimit", 60);
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("auth-limit", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        ctx.Connection.RemoteIpAddress?.ToString() ?? "local",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = authPermitLimit, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    options.AddPolicy("webhook-limit", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        ctx.Connection.RemoteIpAddress?.ToString() ?? "local",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 120, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    options.AddPolicy("ai-limit", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        ctx.Connection.RemoteIpAddress?.ToString() ?? "local",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+});
+
+// Application Services & Operational Background Worker
 builder.Services.AddScoped<JwtTokenService>();
 builder.Services.AddScoped<IdentityAndStoreService>();
 builder.Services.AddScoped<CatalogAndCustomService>();
 builder.Services.AddScoped<CheckoutPaymentShippingService>();
 builder.Services.AddScoped<EngagementAndSupportService>();
+builder.Services.AddScoped<OperationalMaintenanceService>();
+builder.Services.AddHostedService<OperationalBackgroundWorker>();
 
 var app = builder.Build();
 
@@ -203,6 +265,7 @@ if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger
 }
 
 app.UseCors("FrontendCors");
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 
