@@ -1,6 +1,6 @@
 # Implementation Progress, Test Results & Known Issues
 
-Last updated: 2026-12-27 · Milestone: **`v0.2.2-empty-store-verified`** · Verdict: **`READY FOR UI`** (see `PRE_FRONTEND_ACCEPTANCE_REPORT.md`) · Security: **0 NuGet CVEs**, 0 build warnings, **17/17 real PostgreSQL E2E, Concurrency & Empty Store 9-Step Operational tests passing**, `NFR-03` `p95 = 7.06ms` (`< 500ms`), PostgreSQL backup/restore drill passed.
+Last updated: 2026-12-27 · Milestone: **`v0.2.2-empty-store-verified`** · Verdict: **`READY FOR UI`** (**NOT `READY FOR PRODUCTION`** — see `docs/PRODUCTION_READINESS_BACKLOG.md` & `PRE_FRONTEND_ACCEPTANCE_REPORT.md`) · Security: **0 NuGet CVEs**, 0 build warnings, **17/17 real PostgreSQL E2E, Concurrency & Empty Store 9-Step Operational tests passing**, `NFR-03` `p95 = 7.06ms` (`< 500ms`), PostgreSQL backup/restore drill passed.
 
 ## 1. Gate Status
 
