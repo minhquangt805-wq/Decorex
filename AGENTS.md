@@ -1,26 +1,59 @@
-# AGENTS.md — Handmade Commerce (planning handoff)
+# AGENTS.md — Handmade Wool/Crochet Commerce (`Decorex`)
 
-## Current task and status
+## 1. Current Status & Collaboration Model
 
-This is a draft specification bundle, not a codebase. First task: complete and review the engineering specification (G0–G1 in docs/09-readiness-audit.md). Do not begin full application implementation until the plan and affected rules are specified. A separate explicit request may authorize a bounded foundation task. No real payments, shipments, external account changes or deployment are authorized by these files.
+- **Architecture (`ADR-01`):** Independently runnable **ASP.NET Core Web API (.NET 10) + PostgreSQL 16 + EF Core 10 + ASP.NET Core Identity + SignalR** Modular Monolith (`Decorex.slnx` → `src/Decorex.Api`, `tests/Decorex.Tests`). **Do not introduce Blazor.**
+- **Current Milestone:** Backend Foundation (`v0.1.0-backend-foundation`+) is implemented, migrated, seeded for Development, OpenAPI-documented (`openapi/openapi.v1.json`, `docs/FRONTEND_INTEGRATION.md`), and verified with automated PostgreSQL integration tests using clearly labelled `LocalSimulation` adapters.
+- **Deferred UI Handoff:** Visual UI design and frontend implementation (**Next.js + React + TypeScript**) remain deferred until the project owner provides design direction. The backend backbone on GitHub is maintained so collaborators or frontend agents can clone, run, test, and integrate the UI independently.
+- **Unverified Live Integrations:** Real GHN, SePay, SMTP, and Free AI credentials have **not** been configured or live-tested (Gate G4). Never claim live integration verification without executed evidence.
 
-## Read before acting
+---
 
-Read README.md and all existing docs/01, 02, 03, 08 and 09 in full. Treat 01's confirmed decisions as authoritative; latest explicit user correction wins. Engineering proposals and unresolved items are not confirmed decisions. Do not rely on filenames alone or claim missing docs already exist. Maintain traceability from decisions to requirements, workflows, APIs, UI and tests. Ask only for genuinely blocking business choices; do not ask for seller's future brand, account credentials or configurable prices during design.
+## 2. Autonomous Development Mandate
 
-## Deliverables for the first task
+This project follows an **AI-driven autonomous development model**. The human project owner is responsible for business decisions, product direction, and final acceptance — **not** routine software engineering tasks.
 
-Author docs/04-data-and-api.md, docs/05-architecture-security.md, docs/06-validation.md, docs/07-implementation-plan.md and a concrete UI/UX screen/route specification (separate file or referenced section). Resolve or explicitly fence A01–A14 in 09. Update README and decision log with actual status; report inconsistencies and remaining blockers, not invented completion. Use diagrams/schema and concrete money/state examples where useful. Distinguish developer decisions from approved commercial rules and seller-configurable inputs.
+### Autonomous AI Responsibilities
+AI agents own the full software development lifecycle:
+- Requirements analysis and proactive discovery of missing requirements or contradictions.
+- Architecture and database design (`docs/04–07`, `docs/10`, ADRs).
+- Implementation, migrations, OpenAPI contracts, and integration.
+- Automated testing (unit, PostgreSQL integration, E2E, security negative tests) and debugging.
+- Independent code review and security assessment.
+- GitHub repository management (branches, small commits, CI workflows, release tags, PRs).
+- Documentation, `docs/FRONTEND_INTEGRATION.md`, and `docs/IMPLEMENTATION_PROGRESS.md`.
+- Development environment setup (`docker-compose.yml`, `.env.example`, reproducible dev seed data).
+- Deployment preparation and operational handover runbooks.
 
-## Non-negotiable boundaries
+Make ordinary technical decisions independently. Continue autonomously through the approved implementation roadmap without stopping after every work package merely to ask routine permission. Build, run, and test every change before declaring completion.
 
-- Single-vendor Vietnam-first store; no marketplace, production/staff management, raw materials, physical packing/label printing or driver dispatch systems.
-- Preserve Owner/Seller separation, customer resource authorization, private design approval and consent; all state-changing guards enforced server-side. No secret or private media leakage.
-- Configurable business content/settings via self-service UI; first-login setup, dependent-action prerequisites, safe remediation and return to previous context. Structured Vietnam address selector; no arbitrary province/ward text.
-- Use integer VND, immutable accepted terms and allocations, idempotent events and atomic reservations. No payment or delivery success based on unverified evidence; COD collection distinct from remittance. No change of confirmed customer shipping fee solely due to ordinary carrier-cost variance. Q04 custom fee adjustment requires approval if increased.
-- GHN primary, manual alternative bounded by evidence; payment provider capability and commercial plan not confirmed. Test adapters must be labeled and blocked in production. No paid AI API or automatic paid upgrade. Optional features fail independently.
-- Do not invent refund/deposit/discount entitlements, provider capability, actual fee or legal compliance. Preserve O01–O10 and Q08's lower-cost treatment as stated. No external credentials in source, test fixtures, documents or logs.
+### When to Consult the Human Project Owner
+Consult the project owner **only** when:
+1. A consequential business requirement remains genuinely unresolved (`O01–O10` or new commercial ambiguity).
+2. Existing confirmed requirements contradict one another.
+3. A decision changes customer rights, financial obligations, business ownership, or authorization boundaries.
+4. External credentials, account access, or human authorization are required (e.g., GHN/SePay/SMTP tokens, GitHub repo visibility/branch protection).
+5. An irreversible or potentially destructive operation requires approval (e.g., force-push, production data deletion, live deployment).
 
-## Implementation (only after authorization and design gate)
+When multiple business decisions need clarification, consolidate them into **one structured questionnaire** with descriptions, alternatives, implications, and recommended choices. Do **not** ask the owner to perform routine coding, debugging, migrations, testing, config edits, or Git operations.
 
-Inspect the actual repository before choosing commands or paths. Work in bounded tasks from 07; keep migrations, API contracts, tests and docs consistent. Use safe test data and sandbox adapters. Run relevant unit/integration/E2E and authorization tests; report exact commands and observed results, failures and remaining limitations. Never present a stub, mock, unverified integration or UI-only control as complete. Do not overwrite unrelated user work, expand scope, deploy or use real credentials without explicit authorization. Update the decision log when requirements change.
+---
+
+## 3. Single Source of Truth & Continuity
+
+GitHub (`https://github.com/minhquangt805-wq/Decorex`) is the **single source of truth**. Do not rely on chat history as the sole record of important decisions.
+
+Before acting, read `README.md`, `CONTRIBUTING.md`, `docs/IMPLEMENTATION_PROGRESS.md`, and the relevant specification files in `docs/01`–`10`. Treat `docs/01-business-baseline.md` confirmed decisions (`[C]`) as authoritative; the latest explicit user correction wins. Never convert engineering proposals (`[E]`) or open decisions (`[O]`) into `[C]`.
+
+Before ending any session, update `docs/IMPLEMENTATION_PROGRESS.md` (and `openapi/openapi.v1.json` + `docs/FRONTEND_INTEGRATION.md` whenever API contracts change) so another developer or AI agent can continue immediately from GitHub.
+
+---
+
+## 4. Non-Negotiable Boundaries
+
+- **Scope:** Single-vendor Vietnam-first handmade wool/crochet store. No marketplace/multi-vendor payouts, staff/worker management, artisan production scheduling, raw materials, physical packing/label printing, or driver dispatch systems.
+- **Authorization & Privacy (`ADR-08`, `ADR-06`):** Strict Owner vs Seller separation (zero role inheritance from Owner to Seller), customer resource-level isolation, private account-scoped design/finished-product approvals, and separate commercialization consent. All guards enforced server-side. Zero secret or private media leakage.
+- **Self-Service & Structured Addresses:** Configurable business settings via Seller self-service APIs, first-login onboarding checklists, prerequisite gates (`PREREQUISITE_MISSING`), and strict two-tier Vietnam locality (`Province` → `Ward`, no arbitrary text).
+- **Financial & Shipping Invariants:** Integer VND (`long`/`BIGINT`), immutable accepted snapshots & allocations, idempotent webhooks & refunds, atomic stock/capacity reservations, COD collection distinct from remittance, Seller-absorbed ordinary shipping variance (`Q08`), and customer approval required before collecting `Q04` custom shipping increases.
+- **External Providers & Production Safety (`ADR-03`):** GHN primary, manual alternate carrier feature-flagged and evidence-gated; test/simulation adapters and dev seed accounts clearly labelled and **hard-blocked in `Production`**. Free-only read-only AI (no paid AI tiers). Optional features fail independently.
+- **Zero Secrets in Repo:** Never commit API tokens, webhook secrets, real `.env` files, DB passwords, customer PII, or production backups.

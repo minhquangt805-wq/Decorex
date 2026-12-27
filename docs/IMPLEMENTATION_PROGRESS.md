@@ -1,6 +1,6 @@
 # Implementation Progress, Test Results & Known Issues
 
-Last updated: 2026-12-27 · Milestone: **`v0.1.0-backend-foundation`** · Architecture: **ASP.NET Core Web API (.NET 10) + PostgreSQL 16 + EF Core + ASP.NET Core Identity** (UI deferred to Next.js/React/TS; no Blazor)
+Last updated: 2026-12-27 · Milestone: **`v0.1.1-backend-foundation`** · Architecture: **ASP.NET Core Web API (.NET 10) + PostgreSQL 16 + EF Core + ASP.NET Core Identity** (UI deferred to Next.js/React/TS; no Blazor) · Governance: **Autonomous Development Mandate** reconciled in `AGENTS.md` + GitHub Actions CI (`.github/workflows/backend-ci.yml`).
 
 ## 1. Gate Status
 
@@ -28,11 +28,13 @@ Last updated: 2026-12-27 · Milestone: **`v0.1.0-backend-foundation`** · Archit
 - [x] Monthly Membership Tiers, Seller Vouchers, Privacy-Masked Leaderboard (`LoyaltyAndVouchersController`)
 - [x] Notifications + SignalR `/hubs/commerce` (`NotificationsController`, `CommerceHub`)
 - [x] CMS Blocks, Policy Versioning with `PolicyAuthorityScope`, Analytics Summary, Owner Audit Trail, Read-Only Free AI Support (`CmsPoliciesAnalyticsAiController`)
+- [x] Private Media Gateway (`ADR-06`) upload & authorized stream with strict Customer/Seller isolation (`MediaController`)
+- [x] Automated GitHub Actions CI (`.github/workflows/backend-ci.yml`) running `.NET 10` build + PostgreSQL 16 xUnit suite
 
 ## 3. Verified Automated Test Results (Real PostgreSQL)
 
 Command: `dotnet test Decorex.slnx` against isolated PostgreSQL (`decorex_test`, clean `EnsureDeleted` → `Migrate` → `Seed` per fixture):
-- **Passed: 7 / 7 · Failed: 0 · Skipped: 0**
+- **Passed: 8 / 8 · Failed: 0 · Skipped: 0**
   1. `HealthChecks_And_OpenApiDocument_Work` — PASS
   2. `AuthorizationBoundaries_OwnerSellerCustomer_AreEnforcedServerSide` — PASS
   3. `Localities_Validation_And_PrerequisiteMissing_Contract_Work` — PASS
@@ -40,6 +42,7 @@ Command: `dotnet test Decorex.slnx` against isolated PostgreSQL (`decorex_test`,
   5. `CustomDesignFlow_CommercializationConsent_And_Q04ShippingAdjustment_Work` — PASS
   6. `ExternalProviderFailure_Returns503_And_AiIsReadOnly_And_ProductionGuardBlocksMocks` — PASS
   7. `Onboarding_SellerInvite_LockUnlock_Cms_Notifications_Membership_And_Leaderboard_Work` — PASS
+  8. `PrivateMediaGateway_EnforcesResourceIsolation_PerAdr06` — PASS
 
 ## 4. Known Limitations & Remaining Items
 

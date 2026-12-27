@@ -444,6 +444,36 @@ public sealed class BackendFoundationTests : IClassFixture<DecorexApiFactory>
         Assert.NotNull(leaderboard);
     }
 
+    [Fact]
+    public async Task PrivateMediaGateway_EnforcesResourceIsolation_PerAdr06()
+    {
+        var customer1 = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.Customer1Email);
+        var customer2 = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.Customer2Email);
+        var seller = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.SellerEmail);
+        var owner = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.OwnerEmail);
+
+        // Customer1 uploads a private custom-design reference image
+        using var form = new MultipartFormDataContent();
+        var fileBytes = new ByteArrayContent(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
+        fileBytes.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+        form.Add(fileBytes, "file", "pet-reference.png");
+        form.Add(new StringContent("PrivateCustomRequest"), "scope");
+
+        var uploadResp = await customer1.PostAsync("/api/v1/media", form);
+        Assert.Equal(HttpStatusCode.Created, uploadResp.StatusCode);
+        var uploaded = await uploadResp.Content.ReadFromJsonAsync<Decorex.Api.Controllers.MediaAssetDto>(JsonOpts);
+        Assert.NotNull(uploaded);
+
+        // Owning Customer1 & Seller CAN download (200)
+        Assert.Equal(HttpStatusCode.OK, (await customer1.GetAsync(uploaded!.DownloadUrl)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await seller.GetAsync(uploaded.DownloadUrl)).StatusCode);
+
+        // Unauthenticated Guest -> 401; Customer2 & Owner -> 403 (strict ADR-06 + ADR-08 isolation)
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync(uploaded.DownloadUrl)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await customer2.GetAsync(uploaded.DownloadUrl)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await owner.GetAsync(uploaded.DownloadUrl)).StatusCode);
+    }
+
     private sealed class FakeHostEnvironment : IHostEnvironment
     {
         public string EnvironmentName { get; set; } = Environments.Production;
