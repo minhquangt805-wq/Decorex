@@ -1,0 +1,85 @@
+# ==============================================================================
+# Sensitive configuration & secrets (NEVER commit)
+# ==============================================================================
+.env
+.env.*
+!.env.example
+secrets.json
+*.secret
+*.key
+*.pem
+*.pfx
+*.p12
+*.crt
+appsettings.Local.json
+appsettings.*.local.json
+appsettings.Production.json
+appsettings.Staging.json
+DataProtection-Keys/
+
+# Database dumps, local DB data, production backups
+*.sql
+*.dump
+*.bak
+*.backup
+*.sqlite
+*.db
+pgdata/
+backups/
+
+# Customer data / real transaction exports
+*.csv
+*.xlsx
+exports/
+private-media/
+uploads/
+
+# ==============================================================================
+# .NET / C# / Blazor build artifacts
+# ==============================================================================
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+out/
+publish/
+artifacts/
+TestResults/
+coverage/
+*.trx
+*.coverage
+*.coveragexml
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.nupkg
+*.snupkg
+.dotnet/
+project.lock.json
+project.fragment.lock.json
+
+# ==============================================================================
+# Node / frontend tooling (if used for CSS/assets)
+# ==============================================================================
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+.cache/
+
+# ==============================================================================
+# IDE & OS temporary files
+# ==============================================================================
+.vs/
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+*.tmp
+*.temp
