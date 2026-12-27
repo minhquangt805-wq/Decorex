@@ -1,8 +1,8 @@
 # 07 · Phased Implementation Plan & Agent Handoff
 
-Version 1.0 — 2026-12-27. Status: **Engineering Plan (`[E]`)** ordered by strict dependency layers.
+Version 1.1 — 2026-12-27. Status: **Backend Foundation Execution Plan (`[E]`)** — Updated for **ASP.NET Core Web API (.NET 10) + PostgreSQL 16 + EF Core + ASP.NET Core Identity** Modular Monolith, with visual frontend deferred to **Next.js + React + TypeScript** (no Blazor).
 
-> **Execution Rule (`AGENTS.md`):** Do NOT implement the entire application in one pass. Execute **one bounded Work Package (`WP`) at a time**, keeping migrations, services, APIs, UI, tests, and docs synchronized. Do not begin Phase 1 coding until the user explicitly approves Gate **G1**.
+> **Execution Rule (`AGENTS.md`):** Build the complete, independently runnable Backend Foundation (`Decorex.slnx` -> `src/Decorex.Api`, `tests/Decorex.Tests`) with OpenAPI contracts, DTOs, Docker Compose, migrations, reproducible dev seed data, test adapters (blocked in Production), and automated xUnit + PostgreSQL integration tests. Visual UI remains deferred.
 
 ---
 

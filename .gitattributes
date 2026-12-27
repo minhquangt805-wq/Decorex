@@ -1,0 +1,38 @@
+# Normalize text files to LF across macOS, Linux, and Windows
+* text=auto eol=lf
+
+# Explicitly text
+*.cs text diff=csharp
+*.razor text
+*.csproj text
+*.sln text
+*.slnx text
+*.json text
+*.md text
+*.yml text
+*.yaml text
+*.sh text eol=lf
+*.css text
+*.js text
+*.html text
+*.resx text
+*.editorconfig text
+*.gitignore text
+*.gitattributes text
+.env.example text
+
+# Windows scripts
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary files
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.woff2 binary

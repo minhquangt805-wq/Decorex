@@ -4,28 +4,28 @@ Version 1.0 — 2026-12-27. Status: **Engineering Proposal (`[E]`)** fulfilling 
 
 ---
 
-## 1. Architectural Style & Module Boundaries (`[E]`)
+## 1. Architectural Style & Module Boundaries (`[C]` updated 2026-12-27)
 
-The system is designed as a **Modular Layered Monolith** (single deployable web application + single xUnit test project), avoiding microservices, CQRS/MediatR ceremony, or generic repository wrappers while enforcing strict vertical module boundaries and server-side invariants:
+The backend is designed as an independently runnable **ASP.NET Core Web API (.NET 10) Modular Monolith** (single deployable API project `src/Decorex.Api` + single xUnit test project `tests/Decorex.Tests`). Visual frontend implementation is **deferred** to a separate **Next.js + React + TypeScript** application (do **not** introduce Blazor).
 
 ```mermaid
 flowchart TD
-    Browser["Browser / Mobile (VI & EN)"]
+    Frontend["Future Frontend<br/>Next.js + React + TypeScript (Deferred)"]
     Ext["External Providers (GHN, Payment/SePay, Free AI, Email)"]
 
-    subgraph WebApp["HandmadeCommerce.Web (.NET 10 Modular Monolith)"]
-        UI["Presentation Layer<br/>Blazor Web App (Static SSR + Interactive Server)<br/>+ REST/Webhook Controllers"]
-        App["Application Services (10 Bounded Modules)<br/>Identity | StoreConfig | CatalogInventory | CustomDesign<br/>CheckoutOrders | Payments | Shipping | AfterSales | LoyaltyReviews | AiSupport"]
+    subgraph ApiApp["Decorex.Api (.NET 10 Web API Modular Monolith)"]
+        API["HTTP & Realtime Layer<br/>REST Controllers (v1 DTOs) + OpenAPI/Swagger<br/>SignalR Hub (Notifications / Custom Chat) + Webhooks"]
+        App["Application Services (Bounded Modules)<br/>Identity | Onboarding & StoreConfig | Locality | Catalog & Inventory<br/>CustomDesign | Cart & Checkout | Payments | Shipping & COD<br/>AfterSales | Reviews | Loyalty & Vouchers | Notifications | CmsAnalytics | AiSupport"]
         Adapters["External Adapter Layer (Interfaces)<br/>IShippingProvider | IPaymentProvider | ILocalitySource | IEmailSender | IAiProvider"]
-        Data["Persistence Layer<br/>EF Core 10 + IDbContextFactory&lt;AppDbContext&gt;<br/>Outbox Worker + Reservation Expiry Worker"]
+        Data["Persistence Layer<br/>EF Core 10 + AppDbContext (Scoped per HTTP request)<br/>Outbox & Reservation Expiry Support"]
     end
 
     PG[("PostgreSQL 16<br/>Transactional ACID + Partial Unique Indexes")]
-    Media[("Private Media Storage<br/>Authorized Stream / Signed Access")]
+    Media[("Private Media Storage<br/>Authorized Stream Endpoint")]
 
-    Browser --> UI
-    Ext -->|"Signed Webhooks"| UI
-    UI --> App
+    Frontend -->|"REST JSON + Auth Cookie/Bearer + SignalR"| API
+    Ext -->|"Signed Webhooks"| API
+    API --> App
     App --> Adapters
     App --> Data
     Adapters -->|"TLS / Idempotency Keys"| Ext
@@ -34,36 +34,36 @@ flowchart TD
 ```
 
 ### Dependency Direction Rules
-1. `Components` and `Controllers` may call `Application Services` only — never mutate `AppDbContext` directly.
-2. `Application Services` enforce **authorization (Layer 2)**, **prerequisite gates (`FR-35`)**, and **transactional boundaries** using per-operation `IDbContextFactory<AppDbContext>` (no long-lived circuit-scoped `DbContext`).
-3. Cross-module calls occur through explicit service methods (e.g., `CheckoutService` calls `InventoryService` and `ShippingQuoteService` inside a shared transaction/unit of work when atomicity is required).
-4. Optional modules (`LoyaltyReviews`, `AiSupport`, `Email`) fail independently and never block core checkout, order tracking, or payment reconciliation (`NFR-04`).
+1. `Controllers` and `Hubs` accept and return **strict DTOs only** — never expose EF Core domain entities directly as public API contracts, and never mutate `AppDbContext` directly from controllers.
+2. `Application Services` enforce **authorization (Layer 2)**, **prerequisite gates (`FR-35` -> `PREREQUISITE_MISSING`)**, and **transactional boundaries**.
+3. Cross-module calls occur through explicit service methods inside a shared transaction when atomicity is required.
+4. Optional modules (`Loyalty`, `Reviews`, `AiSupport`, `Email`) fail independently and never block core checkout, order tracking, or payment reconciliation (`NFR-04`).
 
 ---
 
-## 2. Architecture Decision Records (ADRs — `[E]`)
+## 2. Architecture Decision Records (ADRs)
 
 | ADR | Decision | Rationale & Trade-offs |
 |---|---|---|
-| **ADR-01** | **Runtime & Stack:** `.NET 10`, ASP.NET Core **Blazor Web App** (Static SSR for public SEO storefront & auth cookies; Interactive Server for cart, checkout, custom thread, Seller/Owner workspaces) + ASP.NET Core **Web API** (webhooks & external/AJAX contracts) + **EF Core 10** + **PostgreSQL 16** + **ASP.NET Core Identity** + **xUnit**. | Aligns directly with the developer's verified local toolchain, provides native 64-bit integer (`long`) VND arithmetic, ACID transactions, row-level locking, fast SEO-friendly public SSR pages, and minimal deployment complexity for a single-vendor store. |
-| **ADR-02** | **Per-Operation `DbContext` + Explicit Lock Ordering:** Interactive Blazor components use `IDbContextFactory<AppDbContext>`. Concurrent checkout/fulfillment locks rows in deterministic order (`Variant -> StoreSettings(GlobalCap) -> Order -> Shipment -> Refund`) to prevent deadlocks and overselling (`A06`). | Eliminates Blazor circuit `DbContext` concurrency corruption while guaranteeing atomic stock/capacity holds. |
-| **ADR-03** | **Adapter Pattern for External Providers:** `IPaymentProvider` (SePay candidate + `LocalSimulationPaymentAdapter`), `IShippingProvider` (GHN primary + `ManualCarrierAdapter` + `TestGhnAdapter`), `IAiProvider` (`FreeAiAdapter` + `FaqFallbackAdapter`). | Isolates unconfirmed commercial providers (`O01`, `O03`, `O07`). Test/simulation adapters are explicitly labelled and **hard-blocked at startup when `ASPNETCORE_ENVIRONMENT == Production`**. |
-| **ADR-04** | **Transactional Outbox for Notifications & Webhooks:** Persist incoming webhook payloads and outgoing notifications/emails inside PostgreSQL before acknowledging (`200 OK`) or dispatching asynchronously via `BackgroundService`. | Prevents lost webhook receipts or phantom notifications if an email server or downstream handler fails (`FR-28`, `A10`). |
+| **ADR-01** | **Backend Runtime & Stack (`[C]` confirmed 2026-12-27):** `.NET 10`, **ASP.NET Core Web API** (no Blazor), **EF Core 10**, **PostgreSQL 16**, **ASP.NET Core Identity**, **SignalR** (realtime contracts), **OpenAPI/Swagger**, and **xUnit**. Future frontend: **Next.js + React + TypeScript** (deferred). | Decouples backend business invariants, financial ledger, and security from visual UI design; allows an independent frontend developer to integrate via OpenAPI + TypeScript client generation. |
+| **ADR-02** | **Transactional Concurrency & Lock Ordering (`[E]`):** Scoped `AppDbContext` per HTTP request with explicit PostgreSQL transactions and deterministic lock ordering (`Variant -> StoreSettings(GlobalCap) -> Order -> Shipment -> Refund`) to prevent deadlocks and overselling (`A06`). | Guarantees atomic stock/capacity holds and clean financial allocation without circuit-state leaks. |
+| **ADR-03** | **Adapter Pattern for External Providers (`[E]`):** `IPaymentProvider` (`LocalSimulationPaymentAdapter` + SePay contract), `IShippingProvider` (`LocalSimulationGhnAdapter` + `ManualCarrierAdapter`), `IEmailSender` (`LocalSimulationEmailAdapter`), `IAiProvider` (`LocalSimulationReadOnlyAiAdapter` + `DisabledAiAdapter`). | Isolates unconfirmed commercial providers (`O01`, `O03`, `O07`). Test/simulation adapters and demo seed accounts are explicitly labelled and **hard-blocked at startup when `ASPNETCORE_ENVIRONMENT == Production`**. |
+| **ADR-04** | **Transactional Outbox for Notifications & Webhooks (`[E]`):** Persist incoming webhook payloads (`WebhookEvents`) and outgoing notifications (`Notifications` / `OutboxMessages`) inside PostgreSQL before acknowledging (`200 OK`). | Prevents lost webhook receipts or phantom notifications if an email server or downstream handler fails (`FR-28`, `A10`). |
 | **ADR-05** | **Strict Two-Tier Vietnam Locality Catalogue (`B18`, `FR-37`):** Store canonical `LocalityCatalog` (`Province` + `Ward`) separately from `ProviderLocalityMappings` (GHN IDs/names). | Allows updating official administrative units or GHN mappings without code redeploy and without mutating historical order snapshots (`A09`). |
-| **ADR-06** | **Private Media Gateway:** Store custom design uploads, finished-product proofs, manual delivery proofs, and refund receipts outside `wwwroot`; serve exclusively via `GET /api/media/{mediaId}` after server-side resource authorization. | Prevents unauthenticated URL guessing or cross-customer private photo leakage (`FR-02`, `FR-08`, `A11`). |
-| **ADR-07** | **Bilingual Localization (`B01`):** Use `.resx` UI resource files (`vi-VN` default, `en-US` secondary) + `ProductTranslations` / `PolicyVersions` DB columns. | Extensible to future languages without schema redesign; avoids hardcoded Vietnamese strings in UI components. |
+| **ADR-06** | **Private Media Gateway (`[E]`):** Store custom design uploads, finished-product proofs, manual delivery proofs, and refund receipts outside public static root; serve exclusively via `GET /api/v1/media/{mediaId}` after server-side resource authorization. | Prevents unauthenticated URL guessing or cross-customer private photo leakage (`FR-02`, `FR-08`, `A11`). |
+| **ADR-07** | **Bilingual Localization (`B01`):** API accepts `Accept-Language` (`vi` default, `en` secondary) and stores bilingual content (`NameVi`/`NameEn`, `DescriptionVi`/`DescriptionEn`, localized `PolicyVersions` and `CmsBlocks`). | Allows Next.js frontend to render localized content seamlessly with automatic fallback to `vi` if `en` is blank. |
 | **ADR-08** | **Owner vs Seller Authority Separation (`B09`, `A07`):** Separate Identity roles (`Owner`, `Seller`, `Customer`) with **zero role inheritance** from `Owner` to `Seller`. Policy documents carry `AuthorityScope` enforced in backend commands. | Guarantees Owner cannot mutate Seller prices, deposits, COD, stock, or commercial rules even via direct API calls. |
 
 ---
 
 ## 3. Authentication, Sessions & Account Lifecycle (`FR-01`, `A08`)
 
-- **Cookie Authentication:** `HttpOnly`, `SameSite=Lax`, `Secure=Always` in Production (`SameAsRequest` in local dev), sliding expiration (Customer: 7 days; Seller/Owner: 8 hours). Login and Logout execute over Static SSR / HTTP `POST` with Antiforgery validation.
-- **Password Policy:** Minimum 12 characters, PBKDF2 hashing via ASP.NET Core Identity, account lockout after 5 failed attempts (15 min cooldown).
-- **Session Revocation:** `SecurityStampValidatorOptions.ValidationInterval = 10s`. Locking a Seller/Customer account or resetting a password rotates `SecurityStamp`, invalidating active cookies and SignalR circuits promptly.
-- **Privileged MFA (`[E]`):** TOTP Authenticator app MFA supported for `Owner` and `Seller` accounts (recommended mandatory before Gate G4 production launch).
-- **Seller Provisioning:** Owner generates a one-time, expiring (24h) invitation link (`UserManager.GeneratePasswordResetTokenAsync` / hashed invite token). No plaintext reusable passwords stored or displayed.
-- **Customer Recovery:** Self-service password reset via verified email token (`O07` email adapter required before live launch; dev console logger in local staging).
+- **Dual SPA-Ready Auth Scheme (`[E]`):** Supports **JWT Bearer** (`Authorization: Bearer <token>`) for OpenAPI/Swagger, automated tests, and Next.js server/client calls, **plus** ASP.NET Core Identity **HttpOnly Cookie** (`SameSite=Lax`, `Secure=Always` in Production) via a smart policy scheme so Next.js can integrate with either BFF cookies or Bearer tokens.
+- **Development CORS:** Explicit configurable `Cors:AllowedOrigins` (default `http://localhost:3000` in Development with `AllowCredentials()`), never wildcard `*` with credentials.
+- **Password Policy:** Minimum 8 characters in Dev / 12 characters recommended in Prod, PBKDF2 hashing via ASP.NET Core Identity, account lockout after 5 failed attempts (15 min cooldown).
+- **Session Revocation:** Locking a Seller/Customer account or changing password rotates `SecurityStamp`, invalidating active sessions and JWTs stamped with the old security stamp.
+- **Seller Provisioning:** Owner generates an expiring (24h) invitation token (`POST /api/v1/owner/sellers/invite`) without storing plaintext reusable passwords.
+- **Customer Recovery:** Self-service password reset token endpoint (`POST /api/v1/auth/forgot-password` & `/reset-password`) dispatched via `IEmailSender` (captured in simulation adapter in Development).
 
 ---
 
