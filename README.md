@@ -1,31 +1,61 @@
-# Handmade Commerce — Engineering Specification v1.0 (Gate G1 Draft)
+# Handmade Wool/Crochet Commerce — Backend Foundation (`v0.1.0-backend-foundation`)
 
-**Baseline:** 2026-12-27 · **Status:** Gate G1 Engineering Specification authored — awaiting user Gate G1 review before `WP-01` foundation coding; not implemented or production-approved.
+**Stack:** ASP.NET Core Web API (.NET 10) · PostgreSQL 16 · Entity Framework Core 10 · ASP.NET Core Identity · SignalR · xUnit · Modular Monolith  
+**Future Frontend:** Next.js + React + TypeScript (visual UI intentionally deferred; **no Blazor**)  
+**Status:** Backend Foundation implemented & verified with automated PostgreSQL integration tests (test adapters active in Development; live external providers GHN/SePay/Email/AI remain unverified pending Gate G4).
 
-Working repository name only; the commercial brand has not been selected. This package records the latest decisions from the project discussion, including the latest Q08 clarification that the Seller bears ordinary shipping-cost variance. The agreed customer shipping charge remains fixed after checkout; treatment of a lower actual carrier cost is a Seller-side accounting default, not an explicitly approved refund entitlement. No application source code has been generated yet, and no external provider integration (GHN, SePay, Email, Free AI) has been tested or verified.
+---
 
-## Reading order
+## Quick Start (Clean Clone)
 
-1. `docs/01-business-baseline.md` — confirmed scope, decision log, open decisions (`O01–O10`).
-2. `docs/02-requirements.md` — functional requirements (`FR-01–FR-37`), screens, NFRs (`NFR-01–NFR-09`).
-3. `docs/03-workflows.md` — state transitions, financial and operational invariants.
-4. `docs/04-data-and-api.md` — ERD, PostgreSQL 16 relational schema, constraints, error contracts, and API inventory.
-5. `docs/05-architecture-security.md` — architecture, 8 ADRs, authentication/authorization matrix, private media, secrets, webhooks, and AI boundaries.
-6. `docs/06-validation.md` — traceability matrix, worked integer-VND examples, `A01–A14` acceptance tests, provider spikes, and release gates.
-7. `docs/07-implementation-plan.md` — dependency-ordered roadmap (`WP-01`–`WP-16`), migrations, rollback plan, and `WP-01` handoff.
-8. `docs/08-operational-lifecycle.md` — self-service settings, onboarding, action gates and operational lifecycle.
-9. `docs/09-readiness-audit.md` — cross-module audit (`A01–A14`), contradiction log, and Gate G0–G4 status.
-10. `docs/10-ui-ux-specification.md` — route/screen inventory, WCAG 2.2 AA accessibility, VI/EN localization, two-tier Vietnam address combobox, Shopee review parity, and UI states.
-11. `AGENTS.md` — planning-agent instructions and implementation guardrails.
+```bash
+# 1. Clone repository
+git clone https://github.com/minhquangt805-wq/Decorex.git
+cd Decorex
 
-## Decision precedence
+# 2. Start PostgreSQL 16 locally
+docker compose up -d
 
-Confirmed user decisions in `01` override engineering proposals and old drafts. Explicit latest user correction overrides an older answer. An open decision (`O01–O10`) must remain open. The technical designs in `04–07` and `10` are proposed defaults `[E]` within the delegated engineering scope; validate against real account capabilities and update the decision log before changing business behavior.
+# 3. Copy configuration template (optional overrides via env or dotnet user-secrets)
+cp .env.example .env
 
-## Package completeness
+# 4. Run the Web API (auto-applies EF Core migrations & reproducible Development seed data)
+dotnet run --project src/Decorex.Api
+```
 
-This repository now contains the preserved v0.1 baseline (`01–03`, `08`, `AGENTS.md`) plus the complete Gate G1 Engineering Specification (`04–07`, `10`) and updated audit (`09`, `README.md`). Original baseline documents `01–03`, `08`, and `AGENTS.md` are preserved unchanged. Application coding (`WP-01` onwards) has **not** started and remains gated on Gate G1 user approval.
+- **Swagger / OpenAPI UI:** `http://localhost:5188/swagger` (or the URL printed on startup)
+- **OpenAPI JSON Snapshot:** `openapi/openapi.v1.json`
+- **Health Checks:** `/health/live`, `/health/ready`
+- **Frontend Integration Guide:** `docs/FRONTEND_INTEGRATION.md`
 
-## Start
+### Running Migrations & Automated Tests
 
-Review Gate G1 in `docs/09-readiness-audit.md` and `docs/04–07`, `10`. Once Gate G1 is approved, execute **only** Work Package `WP-01` in `docs/07-implementation-plan.md`. Do not instruct agents to implement the entire store in one pass. No external credentials are needed for initial foundation; use clearly labeled test adapters. No real customer payments, orders or shipments until the relevant release gates pass.
+```bash
+# Apply EF Core migrations manually
+dotnet ef database update --project src/Decorex.Api
+
+# Run all xUnit + PostgreSQL integration & E2E tests
+# (Override DECOREX_TEST_CONNECTION if your PostgreSQL runs on a custom port)
+DECOREX_TEST_CONNECTION="Host=127.0.0.1;Port=5432;Database=decorex_test;Username=postgres;Password=postgres_dev_only" \
+dotnet test Decorex.slnx
+```
+
+> **Production Safety:** `ProductionSafetyGuard` blocks startup if `ASPNETCORE_ENVIRONMENT=Production` is combined with `LocalSimulation` adapters, `DevSeed:Enabled=true`, or a weak `Jwt:SigningKey`.
+
+---
+
+## Specification & Governance Reading Order
+
+1. `docs/01-business-baseline.md` — confirmed scope (`B01–B18`, `Q01–Q11`), open decisions (`O01–O10`).
+2. `docs/02-requirements.md` — functional (`FR-01–FR-37`) & non-functional (`NFR-01–NFR-09`) requirements.
+3. `docs/03-workflows.md` — state transitions, financial & operational invariants.
+4. `docs/04-data-and-api.md` — ERD, relational constraints, error contracts, and API inventory.
+5. `docs/05-architecture-security.md` — Modular Monolith, 8 ADRs (`.NET 10` Web API + deferred Next.js), authz matrix.
+6. `docs/06-validation.md` — traceability matrix, worked VND examples, acceptance scenarios, release gates.
+7. `docs/07-implementation-plan.md` — phased roadmap and migration strategy.
+8. `docs/08-operational-lifecycle.md` — onboarding, self-service settings, and operational handover.
+9. `docs/09-readiness-audit.md` — cross-module audit (`A01–A14`) and Gates `G0–G4`.
+10. `docs/10-ui-ux-specification.md` — deferred frontend behavioral & accessibility reference.
+11. `docs/FRONTEND_INTEGRATION.md` — Next.js/React/TS integration guide, OpenAPI client generation, auth, CORS, SignalR.
+12. `docs/IMPLEMENTATION_PROGRESS.md` — living progress, verified test results, and known limitations.
+13. `AGENTS.md` & `CONTRIBUTING.md` — agent guardrails and Git governance.

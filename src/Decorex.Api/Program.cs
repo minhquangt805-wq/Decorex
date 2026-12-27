@@ -1,0 +1,230 @@
+using System.Text;
+using System.Text.Json.Serialization;
+using Decorex.Api.Data;
+using Decorex.Api.Domain.Entities;
+using Decorex.Api.Services;
+using Decorex.Api.Shared;
+using Decorex.Api.Shared.Adapters;
+using Decorex.Api.Shared.Hubs;
+using Decorex.Api.Shared.Security;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+using Microsoft.OpenApi;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Fail-closed startup guard: blocks simulation adapters & dev seeds in Production
+ProductionSafetyGuard.EnforceOrThrow(builder.Environment, builder.Configuration);
+
+// Database (PostgreSQL 16 + EF Core 10)
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is required.");
+
+builder.Services.AddDbContext<AppDbContext>(options =>
+    options.UseNpgsql(connectionString));
+
+// ASP.NET Core Identity
+builder.Services.AddIdentity<ApplicationUser, IdentityRole>(options =>
+    {
+        options.Password.RequiredLength = 8;
+        options.Password.RequireDigit = true;
+        options.Password.RequireUppercase = true;
+        options.Password.RequireLowercase = true;
+        options.Password.RequireNonAlphanumeric = false;
+        options.Lockout.MaxFailedAccessAttempts = 5;
+        options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
+        options.User.RequireUniqueEmail = true;
+    })
+    .AddEntityFrameworkStores<AppDbContext>()
+    .AddDefaultTokenProviders();
+
+builder.Services.ConfigureApplicationCookie(options =>
+{
+    options.Cookie.Name = "decorex.auth";
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Events.OnRedirectToLogin = ctx =>
+    {
+        ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        return Task.CompletedTask;
+    };
+    options.Events.OnRedirectToAccessDenied = ctx =>
+    {
+        ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return Task.CompletedTask;
+    };
+});
+
+// Dual Authentication Scheme: JWT Bearer (for Next.js / Swagger / Tests) + Identity Cookie fallback
+builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.SectionName));
+var jwtOptions = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>() ?? new JwtOptions();
+if (string.IsNullOrWhiteSpace(jwtOptions.SigningKey))
+{
+    jwtOptions.SigningKey = "dev-only-jwt-signing-key-replace-in-production-32chars!";
+}
+
+builder.Services.AddAuthentication(options =>
+    {
+        options.DefaultAuthenticateScheme = "SmartScheme";
+        options.DefaultChallengeScheme = "SmartScheme";
+    })
+    .AddPolicyScheme("SmartScheme", "JWT Bearer or Identity Cookie", options =>
+    {
+        options.ForwardDefaultSelector = context =>
+        {
+            var authHeader = context.Request.Headers.Authorization.FirstOrDefault();
+            if (!string.IsNullOrEmpty(authHeader) && authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            {
+                return JwtBearerDefaults.AuthenticationScheme;
+            }
+            if (context.Request.Path.StartsWithSegments("/hubs") && context.Request.Query.ContainsKey("access_token"))
+            {
+                return JwtBearerDefaults.AuthenticationScheme;
+            }
+            return IdentityConstants.ApplicationScheme;
+        };
+    })
+    .AddJwtBearer(options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidateAudience = true,
+            ValidateLifetime = true,
+            ValidateIssuerSigningKey = true,
+            ValidIssuer = jwtOptions.Issuer,
+            ValidAudience = jwtOptions.Audience,
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtOptions.SigningKey)),
+            ClockSkew = TimeSpan.FromSeconds(30)
+        };
+        options.Events = new JwtBearerEvents
+        {
+            OnMessageReceived = context =>
+            {
+                var accessToken = context.Request.Query["access_token"];
+                if (!string.IsNullOrEmpty(accessToken) && context.HttpContext.Request.Path.StartsWithSegments("/hubs"))
+                {
+                    context.Token = accessToken;
+                }
+                return Task.CompletedTask;
+            }
+        };
+    });
+
+// Strict ADR-08 Authorization Policies (ZERO role inheritance between Owner and Seller)
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy(AppPolicies.OwnerOnly, p => p.RequireRole(AppRoles.Owner));
+    options.AddPolicy(AppPolicies.SellerOnly, p => p.RequireRole(AppRoles.Seller));
+    options.AddPolicy(AppPolicies.CustomerOnly, p => p.RequireRole(AppRoles.Customer));
+    options.AddPolicy(AppPolicies.OwnerOrSeller, p => p.RequireRole(AppRoles.Owner, AppRoles.Seller));
+    options.AddPolicy(AppPolicies.AuthenticatedUser, p => p.RequireAuthenticatedUser());
+});
+
+// CORS for decoupled Next.js frontend
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
+    ?? new[] { "http://localhost:3000", "http://127.0.0.1:3000" };
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("FrontendCors", policy =>
+        policy.WithOrigins(allowedOrigins)
+            .AllowAnyHeader()
+            .AllowAnyMethod()
+            .AllowCredentials());
+});
+
+// Controllers, ProblemDetails, JSON Enum strings
+builder.Services.AddControllers()
+    .AddJsonOptions(options =>
+    {
+        options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
+    });
+builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
+
+// OpenAPI + Swagger UI
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen(options =>
+{
+    options.SwaggerDoc("v1", new OpenApiInfo
+    {
+        Title = "Decorex Handmade Wool Commerce API",
+        Version = "v1",
+        Description = "ASP.NET Core Web API (.NET 10) Modular Monolith Backend Foundation for decoupled Next.js/React/TypeScript frontend integration. Test adapters are active in Development only."
+    });
+    options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    {
+        Name = "Authorization",
+        Type = SecuritySchemeType.Http,
+        Scheme = "bearer",
+        BearerFormat = "JWT",
+        In = ParameterLocation.Header,
+        Description = "Enter JWT token returned by POST /api/v1/auth/login"
+    });
+});
+
+// SignalR realtime contracts
+builder.Services.AddSignalR();
+
+// Health Checks (/health/live and /health/ready)
+builder.Services.AddHealthChecks()
+    .AddNpgSql(connectionString, name: "postgresql", tags: new[] { "ready" });
+
+// External Provider Adapters (Development Simulation; blocked in Production)
+builder.Services.Configure<ProviderOptions>(builder.Configuration.GetSection(ProviderOptions.SectionName));
+builder.Services.AddSingleton<SimulationFaultInjector>();
+builder.Services.AddScoped<IPaymentProvider, LocalSimulationPaymentAdapter>();
+builder.Services.AddScoped<IShippingProvider, LocalSimulationGhnAdapter>();
+builder.Services.AddSingleton<IEmailSender, LocalSimulationEmailAdapter>();
+builder.Services.AddScoped<IAiProvider, LocalSimulationReadOnlyAiAdapter>();
+
+// Application Services
+builder.Services.AddScoped<JwtTokenService>();
+builder.Services.AddScoped<IdentityAndStoreService>();
+builder.Services.AddScoped<CatalogAndCustomService>();
+builder.Services.AddScoped<CheckoutPaymentShippingService>();
+builder.Services.AddScoped<EngagementAndSupportService>();
+
+var app = builder.Build();
+
+app.UseExceptionHandler();
+
+if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger:Enabled"))
+{
+    app.UseSwagger();
+    app.UseSwaggerUI(c =>
+    {
+        c.SwaggerEndpoint("/swagger/v1/swagger.json", "Decorex Commerce API v1");
+        c.RoutePrefix = "swagger";
+    });
+}
+
+app.UseCors("FrontendCors");
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapControllers();
+app.MapHub<CommerceHub>("/hubs/commerce");
+
+app.MapHealthChecks("/health/live", new HealthCheckOptions
+{
+    Predicate = _ => false
+});
+
+app.MapHealthChecks("/health/ready", new HealthCheckOptions
+{
+    Predicate = check => check.Tags.Contains("ready")
+});
+
+// Apply migrations & reproducible dev seed data in Development only
+if (!app.Environment.IsProduction() && app.Configuration.GetValue("DevSeed:Enabled", true))
+{
+    await DevelopmentDataSeeder.SeedAsync(app.Services, app.Environment, app.Configuration);
+}
+
+app.Run();
+
+public partial class Program { }

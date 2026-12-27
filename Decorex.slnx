@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Decorex.Api/Decorex.Api.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Decorex.Tests/Decorex.Tests.csproj" />
+  </Folder>
+</Solution>
