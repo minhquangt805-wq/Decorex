@@ -52,7 +52,11 @@ public sealed class DecorexApiFactory : WebApplicationFactory<Program>, IAsyncLi
     public new Task DisposeAsync() => Task.CompletedTask;
 }
 
-public sealed class BackendFoundationTests : IClassFixture<DecorexApiFactory>
+[CollectionDefinition("DecorexPostgres")]
+public sealed class DecorexPostgresCollection : ICollectionFixture<DecorexApiFactory> { }
+
+[Collection("DecorexPostgres")]
+public sealed class BackendFoundationTests
 {
     private readonly DecorexApiFactory _factory;
     private readonly HttpClient _client;

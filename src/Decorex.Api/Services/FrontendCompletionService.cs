@@ -248,6 +248,10 @@ public sealed class FrontendCompletionService
         var cat = await _db.Categories.FindAsync(new object[] { categoryId }, ct) ?? throw new KeyNotFoundException("Category not found.");
         var basePrice = customReq.Quotes.OrderByDescending(q => q.VersionNumber).FirstOrDefault()?.ItemPriceVnd ?? 500_000;
         var slug = $"custom-edition-{customReq.Id.ToString("N")[..8]}";
+        if (await _db.Products.AnyAsync(p => p.Slug == slug, ct))
+        {
+            throw new DomainException("DUPLICATE_DRAFT_PRODUCT", "A draft product has already been created from this custom design.", StatusCodes.Status409Conflict);
+        }
 
         var prod = new Product
         {
@@ -335,7 +339,7 @@ public sealed class FrontendCompletionService
             _db.Carts.Add(cart);
         }
 
-        foreach (var entry in req.Items)
+        foreach (var entry in req.Items.GroupBy(x => x.VariantId).Select(g => new { VariantId = g.Key, Quantity = g.Sum(x => x.Quantity) }))
         {
             var variant = await _db.ProductVariants.Include(v => v.Product)
                 .FirstOrDefaultAsync(v => v.Id == entry.VariantId && v.IsActive, ct);
@@ -439,6 +443,10 @@ public sealed class FrontendCompletionService
         var order = await _db.Orders.FindAsync(new object[] { c.OrderId }, ct) ?? throw new KeyNotFoundException("Order not found.");
         if (order.CustomerId != customerId)
             throw new UnauthorizedAccessException("Cannot respond to another customer's delay proposal.");
+        if (c.CustomerAcceptedDelay.HasValue)
+            throw new DomainException("DELAY_ALREADY_RESPONDED", "This delay proposal has already been responded to.");
+        if (order.Status is OrderStatus.Shipped or OrderStatus.Delivered or OrderStatus.Completed or OrderStatus.Cancelled)
+            throw new DomainException("INVALID_ORDER_STATE", $"Cannot respond to delay proposal when order status is {order.Status}.");
 
         c.CustomerAcceptedDelay = req.AcceptDelay;
         c.ResolutionNotes = req.CustomerNotes?.Trim();
@@ -447,6 +455,20 @@ public sealed class FrontendCompletionService
         {
             order.Status = OrderStatus.Cancelled;
             order.UpdatedAtUtc = DateTimeOffset.UtcNow;
+
+            var activeRes = await _db.StockReservations.Where(r => r.OrderId == order.Id && !r.IsCommitted && !r.IsReleased).ToListAsync(ct);
+            foreach (var r in activeRes)
+            {
+                var v = await _db.ProductVariants.FindAsync(new object[] { r.VariantId }, ct);
+                if (v is not null)
+                {
+                    if (r.IsBackorderAllocation) v.BackorderUsedQty = Math.Max(0, v.BackorderUsedQty - r.Quantity);
+                    else v.ReservedQty = Math.Max(0, v.ReservedQty - r.Quantity);
+                }
+                r.IsReleased = true;
+            }
+            var pendingObs = await _db.PaymentObligations.Where(o => o.OrderId == order.Id && o.Status == ObligationStatus.Pending).ToListAsync(ct);
+            foreach (var ob in pendingObs) ob.Status = ObligationStatus.Expired;
         }
         c.UpdatedAtUtc = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(ct);
