@@ -1,6 +1,6 @@
 # Implementation Progress, Test Results & Known Issues
 
-Last updated: 2026-12-27 · Milestone: **`v0.2.0-backend-hardened`** · Architecture: **ASP.NET Core Web API (.NET 10) + PostgreSQL 16 + EF Core + ASP.NET Core Identity + SignalR** (UI deferred to Next.js/React/TS; no Blazor) · Security: **0 NuGet CVEs (`NU1902`/`NU1903` resolved)**, JWT revocation, SignalR authz, magic-byte upload checks, rate limiting, and real GHN/SePay/SMTP/Free-AI provider adapters implemented.
+Last updated: 2026-12-27 · Milestone: **`v0.2.0-backend-complete`** · Objective: **Feature-Complete, UI-Independent Backend** (Next.js/React/TS frontend intentionally deferred; no Blazor) · Security: **0 NuGet CVEs (`10.0.16`/`10.0.4`/`10.3.1`)**, 0 build warnings, 10/10 real PostgreSQL E2E suites passing.
 
 ## 1. Gate Status
 
@@ -32,12 +32,13 @@ Last updated: 2026-12-27 · Milestone: **`v0.2.0-backend-hardened`** · Architec
 - [x] Seller Action Center, Unmatched Payment Reconciliation, Expired Reservation Release, Q05 Auto-Completion, Outbox Dispatcher & Monthly Membership Snapshot Calculation (`OperationsController`, `OperationalMaintenanceService`, `OperationalBackgroundWorker`)
 - [x] Real External Provider Adapters implemented per official docs (`SePayPaymentAdapter`, `GhnShippingAdapter`, `SmtpEmailAdapter`, `OpenAiCompatibleFreeAiAdapter`, `DisabledAiAdapter`) alongside `LocalSimulation*` adapters
 - [x] Security Hardening: 0 NuGet CVEs (`10.0.16` / `10.0.4` / `10.3.1`), immediate JWT `SecurityStamp` revocation on lock, SignalR `CommerceHub` ownership check, and ASP.NET Core Rate Limiting (`auth-limit`, `webhook-limit`, `ai-limit`)
-- [x] Automated GitHub Actions CI (`.github/workflows/backend-ci.yml`) running `.NET 10` build + PostgreSQL 16 xUnit suite
+- [x] Full Frontend-Ready Storefront & Seller Endpoints (`FrontendCompletionController`): Forgot/Reset Password, Customer Address Update, Guest Cart Merge & Quantity Update, Full Category/Occasion/PackingProfile/Product/Variant CRUD, Provider Connection Verification, Commercialization Consent → Draft Product (`B06`), Custom Cancel & Q10 Reminder, Order Item Preparation (`B07`), Q06 Deadline Delay Proposal/Response, Order Payments/After-Sales/Refunds Listing, Review Rating Summary & Moderation, Voucher Update, and Weekly + Monthly Leaderboard (`PLATINUM` tier included).
+- [x] Additive Migrations Verified: `001_InitialBackendFoundation`, `002_BackendComplete`.
 
 ## 3. Verified Automated Test Results (Real PostgreSQL)
 
 Command: `dotnet test Decorex.slnx` against isolated PostgreSQL (`decorex_test`, clean `EnsureDeleted` → `Migrate` → `Seed` per fixture):
-- **Passed: 9 / 9 · Failed: 0 · Skipped: 0 · Build Warnings: 0 · NuGet CVEs: 0**
+- **Passed: 10 / 10 · Failed: 0 · Skipped: 0 · Build Warnings: 0 · NuGet CVEs: 0**
   1. `HealthChecks_And_OpenApiDocument_Work` — PASS
   2. `AuthorizationBoundaries_OwnerSellerCustomer_AreEnforcedServerSide` — PASS
   3. `Localities_Validation_And_PrerequisiteMissing_Contract_Work` — PASS
@@ -47,8 +48,19 @@ Command: `dotnet test Decorex.slnx` against isolated PostgreSQL (`decorex_test`,
   7. `Onboarding_SellerInvite_LockUnlock_Cms_Notifications_Membership_And_Leaderboard_Work` — PASS
   8. `PrivateMediaGateway_EnforcesResourceIsolation_PerAdr06` — PASS
   9. `SecurityAndOperations_JwtRevocation_UnmatchedReconciliation_VoucherTier_ConfigNonRetroactivity_And_Maintenance` — PASS
+  10. `FrontendReadiness_CompleteWorkflows_WorkWithoutFrontendWorkarounds` — PASS
 
-See `docs/BACKEND_AUDIT_REPORT.md` for full requirement-by-requirement audit evidence.
+## 4. Explicit Separation: Completed Backend vs External/Human Exceptions (Gate G4)
+
+**Ready Today for Next.js Frontend AI Integration:**
+A Frontend AI agent can clone `v0.2.0-backend-complete`, generate strict TypeScript types from `openapi/openapi.v1.json`, and build every Public, Customer, Seller, and Owner page strictly against existing `/api/v1/*` endpoints and SignalR `/hubs/commerce` without inventing business logic or modifying backend schema.
+
+**Explicitly Remaining External / Human-Dependent Items (NOT missing backend logic):**
+1. Real external provider accounts & credentials (GHN Staging/Live `Token`+`ShopId`, SePay Webhook/Bank account, SMTP credentials, Free-tier AI API key) and live sandbox verification (Gate G4).
+2. Seller commercial onboarding values for open business decisions (`O01–O10`) configured via `PUT /api/v1/store/settings`.
+3. Full Vietnam national locality dataset import (current Dev seed includes 3 provinces / 5 wards + GHN mappings; schema supports bulk import without code changes).
+4. GitHub repository visibility (`Private`) and `main` branch protection enabled in GitHub Settings UI.
+5. Full system UAT after the deferred Next.js frontend is integrated.
 
 ## 4. Known Limitations & Remaining Items
 

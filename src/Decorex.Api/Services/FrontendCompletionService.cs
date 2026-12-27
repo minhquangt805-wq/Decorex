@@ -1,0 +1,544 @@
+using System.Text.Json;
+using Decorex.Api.Contracts;
+using Decorex.Api.Data;
+using Decorex.Api.Domain.Entities;
+using Decorex.Api.Domain.Enums;
+using Decorex.Api.Shared;
+using Decorex.Api.Shared.Adapters;
+using Decorex.Api.Shared.Hubs;
+using Decorex.Api.Shared.Security;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
+
+namespace Decorex.Api.Services;
+
+public sealed class FrontendCompletionService
+{
+    private readonly AppDbContext _db;
+    private readonly UserManager<ApplicationUser> _userManager;
+    private readonly IEmailSender _email;
+    private readonly IPaymentProvider _paymentProvider;
+    private readonly IShippingProvider _shippingProvider;
+    private readonly IAiProvider _aiProvider;
+    private readonly IHostEnvironment _env;
+    private readonly IHubContext<CommerceHub> _hub;
+
+    public FrontendCompletionService(
+        AppDbContext db,
+        UserManager<ApplicationUser> userManager,
+        IEmailSender email,
+        IPaymentProvider paymentProvider,
+        IShippingProvider shippingProvider,
+        IAiProvider aiProvider,
+        IHostEnvironment env,
+        IHubContext<CommerceHub> hub)
+    {
+        _db = db;
+        _userManager = userManager;
+        _email = email;
+        _paymentProvider = paymentProvider;
+        _shippingProvider = shippingProvider;
+        _aiProvider = aiProvider;
+        _env = env;
+        _hub = hub;
+    }
+
+    // --- 1. Password Recovery (FR-01) ---
+    public async Task<ForgotPasswordResponse> ForgotPasswordAsync(ForgotPasswordRequest req, CancellationToken ct)
+    {
+        var user = await _userManager.FindByEmailAsync(req.Email.Trim());
+        if (user is null || !user.IsActive)
+        {
+            // Never leak whether an email exists
+            return new ForgotPasswordResponse(true, null);
+        }
+
+        var token = await _userManager.GeneratePasswordResetTokenAsync(user);
+        await _email.SendAsync(user.Email!, "Password Reset - Decorex Handmade Studio", $"Reset token: {token}", ct);
+        return new ForgotPasswordResponse(true, _env.IsProduction() ? null : token);
+    }
+
+    public async Task ResetPasswordAsync(ResetPasswordRequest req, CancellationToken ct)
+    {
+        var user = await _userManager.FindByEmailAsync(req.Email.Trim())
+            ?? throw new DomainException("INVALID_RESET_TOKEN", "Invalid password reset request.");
+        var result = await _userManager.ResetPasswordAsync(user, req.ResetToken, req.NewPassword);
+        if (!result.Succeeded)
+        {
+            throw new DomainException("PASSWORD_RESET_FAILED", string.Join("; ", result.Errors.Select(e => e.Description)));
+        }
+        await _userManager.UpdateSecurityStampAsync(user);
+    }
+
+    // --- 2. Update Customer Address (FR-37) ---
+    public async Task<CustomerAddressDto> UpdateCustomerAddressAsync(string customerId, Guid addressId, UpsertCustomerAddressRequest req, CancellationToken ct)
+    {
+        var addr = await _db.CustomerAddresses.FirstOrDefaultAsync(a => a.Id == addressId, ct)
+            ?? throw new KeyNotFoundException("Address not found.");
+        if (addr.CustomerId != customerId)
+            throw new UnauthorizedAccessException("Cannot modify another customer's address.");
+
+        var ward = await _db.LocalityWards.Include(w => w.Province)
+            .FirstOrDefaultAsync(w => w.Code == req.WardCode && w.ProvinceCode == req.ProvinceCode && w.IsActive, ct)
+            ?? throw new DomainException("INVALID_LOCALITY", "Selected ward does not exist under the selected province.");
+
+        if (req.IsDefault)
+        {
+            var others = await _db.CustomerAddresses.Where(a => a.CustomerId == customerId && a.Id != addressId && a.IsDefault).ToListAsync(ct);
+            foreach (var o in others) o.IsDefault = false;
+        }
+
+        addr.RecipientName = req.RecipientName.Trim();
+        addr.PhoneNumber = req.PhoneNumber.Trim();
+        addr.ProvinceCode = req.ProvinceCode;
+        addr.WardCode = req.WardCode;
+        addr.StreetLine = req.StreetLine.Trim();
+        addr.IsDefault = req.IsDefault;
+        await _db.SaveChangesAsync(ct);
+
+        return new CustomerAddressDto(addr.Id, addr.RecipientName, addr.PhoneNumber, addr.ProvinceCode,
+            ward.Province.NameVi, addr.WardCode, ward.NameVi, addr.StreetLine, addr.IsDefault);
+    }
+
+    // --- 3. Provider Connection Verification (FR-36) ---
+    public async Task<ProviderConnectionStatusDto> VerifyProviderConnectionsAsync(CancellationToken ct)
+    {
+        var paymentReady = true;
+        var shippingReady = true;
+        try { await _paymentProvider.CreateQrIntentAsync("HEALTHCHECK", 10_000, ct); } catch { paymentReady = false; }
+        try { await _shippingProvider.GetQuoteAsync(new ShippingQuoteRequest("VN-HN", "VN-HN-001", "VN-HN", "VN-HN-002", 300, 0), ct); } catch { shippingReady = false; }
+
+        var settings = await _db.StoreSettings.FirstOrDefaultAsync(ct);
+        if (settings is not null)
+        {
+            settings.PaymentProviderVerified = paymentReady;
+            settings.ShippingProviderVerified = shippingReady;
+            await _db.SaveChangesAsync(ct);
+        }
+
+        return new ProviderConnectionStatusDto(
+            _paymentProvider.ProviderName, _paymentProvider.IsSimulated, paymentReady,
+            _shippingProvider.ProviderName, _shippingProvider.IsSimulated, shippingReady,
+            _email.IsSimulated, _aiProvider.ProviderName, _aiProvider.IsSimulated);
+    }
+
+    // --- 4. Seller Full Catalog, Category, Occasion & PackingProfile CRUD ---
+    public async Task<ProductDetailDto> UpdateProductAsync(Guid productId, string sellerId, UpdateProductRequest req, CancellationToken ct)
+    {
+        var prod = await _db.Products.Include(p => p.Category).Include(p => p.Occasion).Include(p => p.Variants)
+            .FirstOrDefaultAsync(p => p.Id == productId, ct)
+            ?? throw new KeyNotFoundException("Product not found.");
+
+        prod.NameVi = req.NameVi.Trim();
+        prod.NameEn = req.NameEn.Trim();
+        prod.DescriptionVi = req.DescriptionVi.Trim();
+        prod.DescriptionEn = req.DescriptionEn.Trim();
+        prod.CategoryId = req.CategoryId;
+        prod.OccasionId = req.OccasionId;
+        prod.IsPublished = req.IsPublished;
+        prod.PrimaryImageUrl = req.PrimaryImageUrl?.Trim();
+        await _db.SaveChangesAsync(ct);
+
+        await _db.Entry(prod).Reference(p => p.Category).LoadAsync(ct);
+        await _db.Entry(prod).Reference(p => p.Occasion).LoadAsync(ct);
+        return new ProductDetailDto(prod.Id, prod.Slug, prod.NameVi, prod.NameEn, prod.DescriptionVi, prod.DescriptionEn,
+            new CategoryDto(prod.Category.Id, prod.Category.Slug, prod.Category.NameVi, prod.Category.NameEn),
+            prod.Occasion is null ? null : new OccasionDto(prod.Occasion.Id, prod.Occasion.Slug, prod.Occasion.NameVi, prod.Occasion.NameEn, prod.Occasion.DisplayOrder),
+            prod.Kind, prod.IsPublished, prod.PrimaryImageUrl,
+            prod.Variants.Where(v => v.IsActive).Select(v => new ProductVariantDto(v.Id, v.Sku, v.NameVi, v.NameEn, v.PriceVnd,
+                Math.Max(0, v.OnHandQty - v.ReservedQty), v.AllowBackorder, Math.Max(0, v.BackorderCapacityLimit - v.BackorderUsedQty),
+                v.EstimatedLeadTimeDays, v.ComputeAvailability())).ToList());
+    }
+
+    public async Task<ProductVariantDto> AddVariantAsync(Guid productId, CreateProductVariantRequest req, CancellationToken ct)
+    {
+        var prod = await _db.Products.FirstOrDefaultAsync(p => p.Id == productId, ct)
+            ?? throw new KeyNotFoundException("Product not found.");
+        var sku = req.Sku.Trim().ToUpperInvariant();
+        if (await _db.ProductVariants.AnyAsync(v => v.Sku == sku, ct))
+            throw new DomainException("DUPLICATE_SKU", $"SKU '{sku}' already exists.", StatusCodes.Status409Conflict);
+
+        var v = new ProductVariant
+        {
+            ProductId = prod.Id,
+            Sku = sku,
+            NameVi = req.NameVi.Trim(),
+            NameEn = req.NameEn.Trim(),
+            PriceVnd = req.PriceVnd,
+            OnHandQty = req.OnHandQty,
+            AllowBackorder = req.AllowBackorder,
+            BackorderCapacityLimit = req.BackorderCapacityLimit,
+            EstimatedLeadTimeDays = req.EstimatedLeadTimeDays,
+            PackingProfileId = req.PackingProfileId
+        };
+        _db.ProductVariants.Add(v);
+        await _db.SaveChangesAsync(ct);
+        v.Product = prod;
+        return new ProductVariantDto(v.Id, v.Sku, v.NameVi, v.NameEn, v.PriceVnd, v.OnHandQty,
+            v.AllowBackorder, v.BackorderCapacityLimit, v.EstimatedLeadTimeDays, v.ComputeAvailability());
+    }
+
+    public async Task<CategoryDto> UpsertCategoryAsync(Guid? id, UpsertCategoryRequest req, CancellationToken ct)
+    {
+        var cat = id.HasValue ? await _db.Categories.FindAsync(new object[] { id.Value }, ct) : null;
+        if (cat is null)
+        {
+            cat = new Category { Slug = req.Slug.Trim().ToLowerInvariant() };
+            _db.Categories.Add(cat);
+        }
+        cat.NameVi = req.NameVi.Trim();
+        cat.NameEn = req.NameEn.Trim();
+        cat.IsActive = req.IsActive;
+        await _db.SaveChangesAsync(ct);
+        return new CategoryDto(cat.Id, cat.Slug, cat.NameVi, cat.NameEn);
+    }
+
+    public async Task<OccasionDto> UpsertOccasionAsync(Guid? id, UpsertOccasionRequest req, CancellationToken ct)
+    {
+        var occ = id.HasValue ? await _db.Occasions.FindAsync(new object[] { id.Value }, ct) : null;
+        if (occ is null)
+        {
+            occ = new Occasion { Slug = req.Slug.Trim().ToLowerInvariant() };
+            _db.Occasions.Add(occ);
+        }
+        occ.NameVi = req.NameVi.Trim();
+        occ.NameEn = req.NameEn.Trim();
+        occ.DisplayOrder = req.DisplayOrder;
+        occ.IsActive = req.IsActive;
+        await _db.SaveChangesAsync(ct);
+        return new OccasionDto(occ.Id, occ.Slug, occ.NameVi, occ.NameEn, occ.DisplayOrder);
+    }
+
+    public async Task<IReadOnlyList<PackingProfileDto>> ListPackingProfilesAsync(CancellationToken ct) =>
+        await _db.PackingProfiles.OrderBy(p => p.WeightGrams)
+            .Select(p => new PackingProfileDto(p.Id, p.Name, p.WeightGrams, p.LengthCm, p.WidthCm, p.HeightCm, p.CanShareParcel))
+            .ToListAsync(ct);
+
+    public async Task<PackingProfileDto> UpsertPackingProfileAsync(Guid? id, UpsertPackingProfileRequest req, CancellationToken ct)
+    {
+        var p = id.HasValue ? await _db.PackingProfiles.FindAsync(new object[] { id.Value }, ct) : null;
+        if (p is null)
+        {
+            p = new PackingProfile();
+            _db.PackingProfiles.Add(p);
+        }
+        p.Name = req.Name.Trim();
+        p.WeightGrams = req.WeightGrams;
+        p.LengthCm = req.LengthCm;
+        p.WidthCm = req.WidthCm;
+        p.HeightCm = req.HeightCm;
+        p.CanShareParcel = req.CanShareParcel;
+        await _db.SaveChangesAsync(ct);
+        return new PackingProfileDto(p.Id, p.Name, p.WeightGrams, p.LengthCm, p.WidthCm, p.HeightCm, p.CanShareParcel);
+    }
+
+    // --- 5. Commercialization Consent -> Draft Catalog Product (B06 / FR-11) & Custom Cancel / Q10 Reminder ---
+    public async Task<ProductDetailDto> DraftProductFromCustomRequestAsync(Guid customRequestId, Guid categoryId, string sellerId, CancellationToken ct)
+    {
+        var customReq = await _db.CustomDesignRequests.Include(r => r.CommercializationConsent).Include(r => r.Quotes)
+            .FirstOrDefaultAsync(r => r.Id == customRequestId, ct)
+            ?? throw new KeyNotFoundException("Custom design request not found.");
+
+        if (customReq.CommercializationConsent?.CustomerGranted != true)
+        {
+            throw new UnauthorizedAccessException("Customer has not granted commercialization consent for this custom design (B06).");
+        }
+
+        var cat = await _db.Categories.FindAsync(new object[] { categoryId }, ct) ?? throw new KeyNotFoundException("Category not found.");
+        var basePrice = customReq.Quotes.OrderByDescending(q => q.VersionNumber).FirstOrDefault()?.ItemPriceVnd ?? 500_000;
+        var slug = $"custom-edition-{customReq.Id.ToString("N")[..8]}";
+
+        var prod = new Product
+        {
+            Slug = slug,
+            NameVi = customReq.Title,
+            NameEn = customReq.Title,
+            DescriptionVi = customReq.BriefDescription,
+            DescriptionEn = customReq.BriefDescription,
+            CategoryId = cat.Id,
+            Kind = ProductKind.Backorderable,
+            IsPublished = false // Draft only until Seller reviews & publishes
+        };
+        _db.Products.Add(prod);
+        var variant = new ProductVariant
+        {
+            ProductId = prod.Id,
+            Sku = $"CED-{customReq.Id.ToString("N")[..6].ToUpperInvariant()}",
+            NameVi = "Phiên bản tiêu chuẩn",
+            NameEn = "Standard Edition",
+            PriceVnd = basePrice,
+            OnHandQty = 0,
+            AllowBackorder = true,
+            BackorderCapacityLimit = 5,
+            EstimatedLeadTimeDays = 7
+        };
+        _db.ProductVariants.Add(variant);
+        await _db.SaveChangesAsync(ct);
+
+        variant.Product = prod;
+        return new ProductDetailDto(prod.Id, prod.Slug, prod.NameVi, prod.NameEn, prod.DescriptionVi, prod.DescriptionEn,
+            new CategoryDto(cat.Id, cat.Slug, cat.NameVi, cat.NameEn), null, prod.Kind, prod.IsPublished, prod.PrimaryImageUrl,
+            new[] { new ProductVariantDto(variant.Id, variant.Sku, variant.NameVi, variant.NameEn, variant.PriceVnd, 0, true, 5, 7, variant.ComputeAvailability()) });
+    }
+
+    public async Task CancelCustomRequestAsync(Guid requestId, string userId, string role, CancellationToken ct)
+    {
+        var entity = await _db.CustomDesignRequests.FirstOrDefaultAsync(r => r.Id == requestId, ct)
+            ?? throw new KeyNotFoundException("Custom design request not found.");
+        if (role == AppRoles.Customer && entity.CustomerId != userId)
+            throw new UnauthorizedAccessException("Cannot cancel another customer's request.");
+        if (entity.ConvertedOrderId.HasValue)
+            throw new DomainException("ALREADY_CONVERTED", "Custom request already converted to an order; use After-Sales cancellation.");
+
+        entity.Status = CustomRequestStatus.Cancelled;
+        entity.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        await _db.SaveChangesAsync(ct);
+    }
+
+    public async Task<int> SendCustomReminderAsync(Guid requestId, string sellerId, CancellationToken ct)
+    {
+        var entity = await _db.CustomDesignRequests.FirstOrDefaultAsync(r => r.Id == requestId, ct)
+            ?? throw new KeyNotFoundException("Custom design request not found.");
+        entity.ReminderCount += 1;
+        entity.LastReminderSentAtUtc = DateTimeOffset.UtcNow;
+        await EmitNotificationAsync(entity.CustomerId, "CustomDesign",
+            $"Nhắc duyệt yêu cầu thiết kế: {entity.Title}",
+            $"Reminder for custom design request: {entity.Title}",
+            "Shop đang chờ phản hồi/duyệt mẫu từ bạn để tiếp tục tiến độ.",
+            "The Seller is waiting for your approval/reply to proceed.",
+            $"/account/custom-requests/{entity.Id}", ct);
+        await _db.SaveChangesAsync(ct);
+        return entity.ReminderCount;
+    }
+
+    // --- 6. Cart Quantity Update & Guest Cart Merge (FR-12) ---
+    public async Task UpdateCartItemQuantityAsync(string customerId, Guid itemId, int quantity, CancellationToken ct)
+    {
+        var cart = await _db.Carts.Include(c => c.Items).FirstOrDefaultAsync(c => c.CustomerId == customerId, ct)
+            ?? throw new KeyNotFoundException("Cart not found.");
+        var item = cart.Items.FirstOrDefault(i => i.Id == itemId) ?? throw new KeyNotFoundException("Cart item not found.");
+        if (quantity <= 0)
+            _db.CartItems.Remove(item);
+        else
+            item.Quantity = quantity;
+        cart.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        await _db.SaveChangesAsync(ct);
+    }
+
+    public async Task MergeGuestCartAsync(string customerId, MergeCartRequest req, CancellationToken ct)
+    {
+        var cart = await _db.Carts.Include(c => c.Items).FirstOrDefaultAsync(c => c.CustomerId == customerId, ct);
+        if (cart is null)
+        {
+            cart = new Cart { CustomerId = customerId };
+            _db.Carts.Add(cart);
+        }
+
+        foreach (var entry in req.Items)
+        {
+            var variant = await _db.ProductVariants.Include(v => v.Product)
+                .FirstOrDefaultAsync(v => v.Id == entry.VariantId && v.IsActive, ct);
+            if (variant is null || variant.Product.Kind == ProductKind.CustomTemplate) continue;
+            if (variant.ComputeAvailability() == ProductAvailabilityStatus.Unavailable) continue;
+
+            var existing = cart.Items.FirstOrDefault(i => i.VariantId == variant.Id);
+            if (existing is null)
+                _db.CartItems.Add(new CartItem { CartId = cart.Id, VariantId = variant.Id, Quantity = entry.Quantity });
+            else
+                existing.Quantity += entry.Quantity;
+        }
+        cart.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        await _db.SaveChangesAsync(ct);
+    }
+
+    // --- 7. Order Item Preparation (B07), Payment History, After-Sales/Refund Lists & Q06 Delay ---
+    public async Task UpdateOrderItemPreparationAsync(Guid orderId, Guid itemId, ItemPreparationStatus status, CancellationToken ct)
+    {
+        var item = await _db.OrderItems.FirstOrDefaultAsync(i => i.OrderId == orderId && i.Id == itemId, ct)
+            ?? throw new KeyNotFoundException("Order item not found.");
+        item.PreparationStatus = status;
+        var order = await _db.Orders.FindAsync(new object[] { orderId }, ct);
+        if (order is not null && order.Status == OrderStatus.Confirmed && status == ItemPreparationStatus.InProgress)
+        {
+            order.Status = OrderStatus.InProgress;
+            order.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        }
+        await _db.SaveChangesAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<PaymentTransactionDto>> ListOrderPaymentsAsync(Guid orderId, string userId, string role, CancellationToken ct)
+    {
+        var order = await _db.Orders.FindAsync(new object[] { orderId }, ct) ?? throw new KeyNotFoundException("Order not found.");
+        if (role == AppRoles.Customer && order.CustomerId != userId)
+            throw new UnauthorizedAccessException("Cannot view another customer's payment history.");
+
+        return await _db.PaymentTransactions
+            .Where(t => t.OrderId == orderId)
+            .OrderByDescending(t => t.ReceivedAtUtc)
+            .Select(t => new PaymentTransactionDto(t.Id, t.OrderId, t.ProviderName, t.ProviderTransactionId, t.PaymentReference, t.AmountVnd, t.Status, t.IsSimulated, t.ReceivedAtUtc))
+            .ToListAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<AfterSalesCaseDto>> ListAfterSalesCasesAsync(string userId, string role, CancellationToken ct)
+    {
+        var q = _db.AfterSalesCases.AsQueryable();
+        if (role == AppRoles.Customer)
+        {
+            var myOrderIds = await _db.Orders.Where(o => o.CustomerId == userId).Select(o => o.Id).ToListAsync(ct);
+            q = q.Where(c => myOrderIds.Contains(c.OrderId));
+        }
+
+        return await q.OrderByDescending(c => c.CreatedAtUtc)
+            .Select(c => new AfterSalesCaseDto(c.Id, c.OrderId, c.OpenedByUserId, c.Type, c.Status, c.Reason, c.InspectionPassed, c.StockRestored, c.ResolutionNotes, c.CreatedAtUtc))
+            .ToListAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<RefundRecordDto>> ListRefundsAsync(string userId, string role, CancellationToken ct)
+    {
+        var q = _db.RefundRecords.AsQueryable();
+        if (role == AppRoles.Customer)
+        {
+            var myOrderIds = await _db.Orders.Where(o => o.CustomerId == userId).Select(o => o.Id).ToListAsync(ct);
+            q = q.Where(r => myOrderIds.Contains(r.OrderId));
+        }
+
+        return await q.OrderByDescending(r => r.CreatedAtUtc)
+            .Select(r => new RefundRecordDto(r.Id, r.OrderId, r.AfterSalesCaseId, r.IdempotencyKey, r.AmountVnd, r.Status, r.ExecutionMode, r.ExternalReference, r.CreatedAtUtc, r.ExecutedAtUtc))
+            .ToListAsync(ct);
+    }
+
+    public async Task<AfterSalesCaseDto> ProposeDeadlineDelayAsync(Guid orderId, string sellerId, ProposeDeadlineDelayRequest req, CancellationToken ct)
+    {
+        var order = await _db.Orders.FindAsync(new object[] { orderId }, ct) ?? throw new KeyNotFoundException("Order not found.");
+        var delayCase = new AfterSalesCase
+        {
+            OrderId = order.Id,
+            OpenedByUserId = sellerId,
+            Type = AfterSalesType.DeadlineDelay,
+            Status = AfterSalesStatus.Open,
+            Reason = req.Reason.Trim(),
+            ProposedNewDeadline = req.ProposedNewDeadline
+        };
+        _db.AfterSalesCases.Add(delayCase);
+        await EmitNotificationAsync(order.CustomerId, "DeadlineDelay",
+            $"Đề xuất lùi lịch giao đơn {order.OrderNumber}",
+            $"Revised delivery deadline proposed for {order.OrderNumber}",
+            $"Tiệm đề xuất lùi ngày giao sang {req.ProposedNewDeadline:dd/MM/yyyy}. Bạn có thể đồng ý hoặc yêu cầu hủy đơn.",
+            $"Seller proposed a revised deadline of {req.ProposedNewDeadline:yyyy-MM-dd}. You may accept or cancel.",
+            $"/account/orders/{order.Id}", ct);
+        await _db.SaveChangesAsync(ct);
+        return new AfterSalesCaseDto(delayCase.Id, delayCase.OrderId, delayCase.OpenedByUserId, delayCase.Type,
+            delayCase.Status, delayCase.Reason, delayCase.InspectionPassed, delayCase.StockRestored, delayCase.ResolutionNotes, delayCase.CreatedAtUtc);
+    }
+
+    public async Task<AfterSalesCaseDto> RespondDeadlineDelayAsync(Guid caseId, string customerId, RespondDeadlineDelayRequest req, CancellationToken ct)
+    {
+        var c = await _db.AfterSalesCases.FirstOrDefaultAsync(x => x.Id == caseId && x.Type == AfterSalesType.DeadlineDelay, ct)
+            ?? throw new KeyNotFoundException("Deadline delay case not found.");
+        var order = await _db.Orders.FindAsync(new object[] { c.OrderId }, ct) ?? throw new KeyNotFoundException("Order not found.");
+        if (order.CustomerId != customerId)
+            throw new UnauthorizedAccessException("Cannot respond to another customer's delay proposal.");
+
+        c.CustomerAcceptedDelay = req.AcceptDelay;
+        c.ResolutionNotes = req.CustomerNotes?.Trim();
+        c.Status = req.AcceptDelay ? AfterSalesStatus.Resolved : AfterSalesStatus.Approved;
+        if (!req.AcceptDelay)
+        {
+            order.Status = OrderStatus.Cancelled;
+            order.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        }
+        c.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        await _db.SaveChangesAsync(ct);
+
+        return new AfterSalesCaseDto(c.Id, c.OrderId, c.OpenedByUserId, c.Type, c.Status, c.Reason, c.InspectionPassed, c.StockRestored, c.ResolutionNotes, c.CreatedAtUtc);
+    }
+
+    // --- 8. Review Summary & Moderation + Voucher Edit + Weekly/Monthly Leaderboard ---
+    public async Task<ProductReviewSummaryDto> GetProductReviewSummaryAsync(Guid productId, CancellationToken ct)
+    {
+        var ratings = await _db.ProductReviews
+            .Where(r => r.ProductId == productId && !r.IsHidden)
+            .Select(r => r.Rating)
+            .ToListAsync(ct);
+
+        var dist = Enumerable.Range(1, 5).ToDictionary(star => star, star => ratings.Count(r => r == star));
+        var avg = ratings.Count == 0 ? 0.0 : Math.Round(ratings.Average(), 2);
+        return new ProductReviewSummaryDto(productId, avg, ratings.Count, dist);
+    }
+
+    public async Task SetReviewVisibilityAsync(Guid reviewId, bool isHidden, CancellationToken ct)
+    {
+        var r = await _db.ProductReviews.FindAsync(new object[] { reviewId }, ct) ?? throw new KeyNotFoundException("Review not found.");
+        r.IsHidden = isHidden;
+        var reports = await _db.ReviewReports.Where(rep => rep.ReviewId == reviewId && !rep.Resolved).ToListAsync(ct);
+        foreach (var rep in reports) rep.Resolved = true;
+        await _db.SaveChangesAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<ReviewReportDto>> ListReviewReportsAsync(CancellationToken ct) =>
+        await _db.ReviewReports.OrderByDescending(r => r.CreatedAtUtc)
+            .Select(r => new ReviewReportDto(r.Id, r.ReviewId, r.ReportedByUserId, r.Reason, r.Resolved, r.CreatedAtUtc))
+            .ToListAsync(ct);
+
+    public async Task<VoucherDto> UpdateVoucherAsync(Guid voucherId, UpdateVoucherRequest req, CancellationToken ct)
+    {
+        var v = await _db.Vouchers.FindAsync(new object[] { voucherId }, ct) ?? throw new KeyNotFoundException("Voucher not found.");
+        v.TitleVi = req.TitleVi.Trim();
+        v.TitleEn = req.TitleEn.Trim();
+        v.MinOrderSubtotalVnd = req.MinOrderSubtotalVnd;
+        v.UsageLimit = req.UsageLimit;
+        v.RequiredTierCode = req.RequiredTierCode;
+        v.IsActive = req.IsActive;
+        v.ExpiresAtUtc = req.ExpiresAtUtc;
+        await _db.SaveChangesAsync(ct);
+        return new VoucherDto(v.Id, v.Code, v.TitleVi, v.TitleEn, v.DiscountType, v.DiscountValue, v.MaxDiscountVnd,
+            v.MinOrderSubtotalVnd, v.UsageLimit, v.UsedCount, v.RequiredTierCode, v.IsActive, v.ExpiresAtUtc);
+    }
+
+    public async Task<IReadOnlyList<LeaderboardEntryDto>> GetLeaderboardByPeriodAsync(string period, CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var since = string.Equals(period, "weekly", StringComparison.OrdinalIgnoreCase)
+            ? now.AddDays(-7)
+            : new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero);
+
+        var totals = await _db.Orders
+            .Where(o => o.CreatedAtUtc >= since && o.Status != OrderStatus.Cancelled && o.PaidAmountVnd > 0)
+            .GroupBy(o => o.CustomerId)
+            .Select(g => new { CustomerId = g.Key, Spend = g.Sum(x => x.PaidAmountVnd - x.RefundedAmountVnd) })
+            .OrderByDescending(x => x.Spend)
+            .Take(10)
+            .ToListAsync(ct);
+
+        var ids = totals.Select(t => t.CustomerId).ToList();
+        var users = await _db.Users.Where(u => ids.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+        var rules = await _db.MembershipTierRules.OrderBy(r => r.MinMonthlySpendVnd).ToListAsync(ct);
+
+        return totals.Select((t, idx) =>
+        {
+            var tier = rules.LastOrDefault(r => t.Spend >= r.MinMonthlySpendVnd)?.Code ?? "BRONZE";
+            var rawName = users.GetValueOrDefault(t.CustomerId, "Customer");
+            var masked = string.IsNullOrWhiteSpace(rawName) || rawName.Length <= 2 ? "Khách ***" : $"{rawName[0]}***{rawName[^1]}";
+            return new LeaderboardEntryDto(idx + 1, masked, t.Spend, tier);
+        }).ToList();
+    }
+
+    public async Task EmitNotificationAsync(
+        string recipientUserId, string category, string titleVi, string titleEn, string bodyVi, string bodyEn, string? actionUrl, CancellationToken ct)
+    {
+        var n = new Notification
+        {
+            RecipientUserId = recipientUserId,
+            Category = category,
+            TitleVi = titleVi,
+            TitleEn = titleEn,
+            BodyVi = bodyVi,
+            BodyEn = bodyEn,
+            ActionUrl = actionUrl
+        };
+        _db.Notifications.Add(n);
+        await _hub.Clients.Group($"user:{recipientUserId}").SendAsync("NotificationReceived",
+            new NotificationDto(n.Id, n.Category, n.TitleVi, n.TitleEn, n.BodyVi, n.BodyEn, n.ActionUrl, false, n.CreatedAtUtc), ct);
+    }
+}

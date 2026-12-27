@@ -71,6 +71,7 @@ public class OrderItem
     public long UnitPriceVnd { get; set; }
     public long AllocatedDiscountVnd { get; set; }
     public long NetLineTotalVnd { get; set; }
+    public ItemPreparationStatus PreparationStatus { get; set; } = ItemPreparationStatus.Pending;
 }
 
 public class PaymentObligation
@@ -180,6 +181,8 @@ public class AfterSalesCase
     public string Reason { get; set; } = string.Empty;
     public bool InspectionPassed { get; set; }
     public bool StockRestored { get; set; }
+    public DateOnly? ProposedNewDeadline { get; set; }
+    public bool? CustomerAcceptedDelay { get; set; }
     public string? ResolutionNotes { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;

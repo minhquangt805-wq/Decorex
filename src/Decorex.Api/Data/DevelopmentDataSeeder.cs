@@ -236,7 +236,8 @@ public static class DevelopmentDataSeeder
             db.MembershipTierRules.AddRange(
                 new MembershipTierRule { Code = "BRONZE", NameVi = "Thành viên Đồng", NameEn = "Bronze", MinMonthlySpendVnd = 0, DisplayOrder = 1 },
                 new MembershipTierRule { Code = "SILVER", NameVi = "Thành viên Bạc", NameEn = "Silver", MinMonthlySpendVnd = 1_000_000, DisplayOrder = 2 },
-                new MembershipTierRule { Code = "GOLD", NameVi = "Thành viên Vàng", NameEn = "Gold", MinMonthlySpendVnd = 3_000_000, DisplayOrder = 3 }
+                new MembershipTierRule { Code = "GOLD", NameVi = "Thành viên Vàng", NameEn = "Gold", MinMonthlySpendVnd = 3_000_000, DisplayOrder = 3 },
+                new MembershipTierRule { Code = "PLATINUM", NameVi = "Thành viên Bạch Kim", NameEn = "Platinum", MinMonthlySpendVnd = 7_000_000, DisplayOrder = 4 }
             );
         }
 

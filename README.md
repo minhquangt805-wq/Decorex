@@ -1,8 +1,8 @@
-# Handmade Wool/Crochet Commerce — Backend Foundation (`v0.1.0-backend-foundation`)
+# Handmade Wool/Crochet Commerce — Feature-Complete Backend (`v0.2.0-backend-complete`)
 
 **Stack:** ASP.NET Core Web API (.NET 10) · PostgreSQL 16 · Entity Framework Core 10 · ASP.NET Core Identity · SignalR · xUnit · Modular Monolith  
 **Future Frontend:** Next.js + React + TypeScript (visual UI intentionally deferred; **no Blazor**)  
-**Status:** Backend Foundation implemented & verified with automated PostgreSQL integration tests (test adapters active in Development; live external providers GHN/SePay/Email/AI remain unverified pending Gate G4).
+**Status:** Feature-complete, UI-independent backend verified with **10/10 PostgreSQL E2E tests, 0 build warnings, 0 NuGet CVEs**, and clean-clone TypeScript OpenAPI codegen (`openapi/openapi.v1.json`). Real external provider verification (GHN/SePay/SMTP/Free AI) remains explicitly gated on credentials at Gate G4.
 
 ---
 

@@ -1,6 +1,6 @@
 # Frontend Integration Guide (Next.js + React + TypeScript)
 
-Target Milestone: **`v0.1.0-backend-foundation`** · Backend Stack: **ASP.NET Core Web API (.NET 10) + PostgreSQL 16 + EF Core + ASP.NET Core Identity + SignalR**
+Target Milestone: **`v0.2.0-backend-complete`** · Backend Stack: **ASP.NET Core Web API (.NET 10) + PostgreSQL 16 + EF Core + ASP.NET Core Identity + SignalR** · Security: **0 NuGet CVEs**, JWT revocation, magic-byte media upload validation, rate limiting, and real + simulation provider adapters.
 
 This guide provides everything a frontend developer needs to clone `Decorex`, run the backend locally without external credentials, generate TypeScript types from OpenAPI, authenticate, and test all implemented business workflows.
 

@@ -561,6 +561,112 @@ public sealed class BackendFoundationTests : IClassFixture<DecorexApiFactory>
         Assert.False(sepayAdapter.VerifyWebhookSecret("Apikey wrong"));
     }
 
+    [Fact]
+    public async Task FrontendReadiness_CompleteWorkflows_WorkWithoutFrontendWorkarounds()
+    {
+        var seller = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.SellerEmail);
+
+        // 1. Self-register fresh customer -> Forgot Password -> Reset Password -> Login with new password
+        var email = $"fresh-{Guid.NewGuid():N}@decorex.local";
+        var regResp = await _client.PostAsJsonAsync("/api/v1/auth/register",
+            new RegisterCustomerRequest(email, "InitialPass@123", "Le Hoang Nam", "vi"));
+        Assert.Equal(HttpStatusCode.Created, regResp.StatusCode);
+
+        var forgotResp = await _client.PostAsJsonAsync("/api/v1/auth/forgot-password", new ForgotPasswordRequest(email));
+        forgotResp.EnsureSuccessStatusCode();
+        var forgot = await forgotResp.Content.ReadFromJsonAsync<ForgotPasswordResponse>(JsonOpts);
+        Assert.True(forgot!.Dispatched);
+        Assert.False(string.IsNullOrWhiteSpace(forgot.DevResetToken));
+
+        (await _client.PostAsJsonAsync("/api/v1/auth/reset-password",
+            new ResetPasswordRequest(email, forgot.DevResetToken!, "NewStrongPass@123"))).EnsureSuccessStatusCode();
+
+        var freshCustomer = await CreateAuthenticatedClientAsync(email, "NewStrongPass@123");
+
+        // 2. Add & Update Customer Address (two-tier Vietnam locality)
+        var addrCreated = await (await freshCustomer.PostAsJsonAsync("/api/v1/addresses",
+            new UpsertCustomerAddressRequest("Le Hoang Nam", "0933333333", "VN-HN", "VN-HN-001", "10 Trang Tien", true)))
+            .Content.ReadFromJsonAsync<CustomerAddressDto>(JsonOpts);
+        var addrUpdated = await (await freshCustomer.PutAsJsonAsync($"/api/v1/addresses/{addrCreated!.Id}",
+            new UpsertCustomerAddressRequest("Le Hoang Nam", "0933333333", "VN-HN", "VN-HN-002", "20 Cau Giay", true)))
+            .Content.ReadFromJsonAsync<CustomerAddressDto>(JsonOpts);
+        Assert.Equal("VN-HN-002", addrUpdated!.WardCode);
+
+        // 3. Guest Cart Merge + Quantity Update
+        var prod = await _client.GetFromJsonAsync<ProductDetailDto>("/api/v1/catalog/products/sunflower-crochet-bouquet", JsonOpts);
+        var mergeResp = await freshCustomer.PostAsJsonAsync("/api/v1/cart/merge",
+            new MergeCartRequest(new List<AddCartItemRequest> { new(prod!.Variants[0].Id, 1) }));
+        mergeResp.EnsureSuccessStatusCode();
+        var mergedCart = await mergeResp.Content.ReadFromJsonAsync<CartDto>(JsonOpts);
+        Assert.Single(mergedCart!.Items);
+
+        var qtyResp = await freshCustomer.PatchAsJsonAsync($"/api/v1/cart/items/{mergedCart.Items[0].ItemId}",
+            new UpdateCartItemQuantityRequest(2));
+        qtyResp.EnsureSuccessStatusCode();
+        var updatedCart = await qtyResp.Content.ReadFromJsonAsync<CartDto>(JsonOpts);
+        Assert.Equal(2, updatedCart!.Items[0].Quantity);
+
+        // 4. Seller Full Catalog CRUD (Category, Occasion, PackingProfile, UpdateProduct, AddVariant, VerifyProviders)
+        var cat = await (await seller.PostAsJsonAsync("/api/v1/catalog/categories",
+            new UpsertCategoryRequest($"keychains-{Guid.NewGuid():N}", "Móc Khóa Len", "Wool Keychains")))
+            .Content.ReadFromJsonAsync<CategoryDto>(JsonOpts);
+        var occ = await (await seller.PostAsJsonAsync("/api/v1/catalog/occasions",
+            new UpsertOccasionRequest($"teacher-day-{Guid.NewGuid():N}", "Ngày Nhà Giáo", "Teachers Day", 4)))
+            .Content.ReadFromJsonAsync<OccasionDto>(JsonOpts);
+        var pack = await (await seller.PostAsJsonAsync("/api/v1/catalog/packing-profiles",
+            new UpsertPackingProfileRequest("Mini Pouch 150g", 150, 12, 10, 6, true)))
+            .Content.ReadFromJsonAsync<PackingProfileDto>(JsonOpts);
+        Assert.NotNull(cat);
+        Assert.NotNull(occ);
+        Assert.NotNull(pack);
+
+        var provCheck = await (await seller.PostAsync("/api/v1/store/verify-providers", null))
+            .Content.ReadFromJsonAsync<ProviderConnectionStatusDto>(JsonOpts);
+        Assert.True(provCheck!.PaymentReady && provCheck.ShippingReady);
+
+        // 5. Custom Request: Q10 Reminder emits Notification + Commercialization Consent gates Draft Product (B06)
+        var custom = await (await freshCustomer.PostAsJsonAsync("/api/v1/custom-requests",
+            new CreateCustomRequestDto("Custom Wool Shiba", "15cm Shiba", 550_000, null)))
+            .Content.ReadFromJsonAsync<CustomRequestDetailDto>(JsonOpts);
+        (await seller.PostAsync($"/api/v1/custom-requests/{custom!.Id}/remind-customer", null)).EnsureSuccessStatusCode();
+        var notifs = await freshCustomer.GetFromJsonAsync<List<NotificationDto>>("/api/v1/notifications", JsonOpts);
+        Assert.Contains(notifs!, n => n.Category == "CustomDesign");
+
+        // Without consent -> 403 Forbidden
+        var draftDenied = await seller.PostAsync($"/api/v1/custom-requests/{custom.Id}/draft-product?categoryId={cat!.Id}", null);
+        Assert.Equal(HttpStatusCode.Forbidden, draftDenied.StatusCode);
+
+        // After Customer grants consent -> 201 Created draft product
+        (await seller.PostAsync($"/api/v1/custom-requests/{custom.Id}/commercialization-consent/request", null)).EnsureSuccessStatusCode();
+        (await freshCustomer.PostAsJsonAsync($"/api/v1/custom-requests/{custom.Id}/commercialization-consent/respond",
+            new CommercializationConsentRequest(true, "Allowed for catalog"))).EnsureSuccessStatusCode();
+        var draftOk = await seller.PostAsync($"/api/v1/custom-requests/{custom.Id}/draft-product?categoryId={cat.Id}", null);
+        Assert.Equal(HttpStatusCode.Created, draftOk.StatusCode);
+
+        // 6. Order Item Preparation (B07) + Q06 Deadline Delay Proposal & Customer Acceptance + List endpoints
+        var order = await (await freshCustomer.PostAsJsonAsync("/api/v1/orders", new PlaceOrderRequest(addrUpdated.Id)))
+            .Content.ReadFromJsonAsync<OrderDetailDto>(JsonOpts);
+        (await seller.PatchAsJsonAsync($"/api/v1/orders/{order!.Id}/items/{order.Items[0].Id}/preparation-status",
+            new UpdateItemPreparationRequest(ItemPreparationStatus.InProgress))).EnsureSuccessStatusCode();
+
+        var delayCase = await (await seller.PostAsJsonAsync($"/api/v1/orders/{order.Id}/propose-delay",
+            new ProposeDeadlineDelayRequest(DateOnly.FromDateTime(DateTime.UtcNow.AddDays(10)), "Extra yarn dye batch")))
+            .Content.ReadFromJsonAsync<AfterSalesCaseDto>(JsonOpts);
+        var delayResp = await freshCustomer.PostAsJsonAsync($"/api/v1/after-sales/cases/{delayCase!.Id}/respond-delay",
+            new RespondDeadlineDelayRequest(AcceptDelay: true, "Okay I can wait"));
+        delayResp.EnsureSuccessStatusCode();
+
+        Assert.NotEmpty((await freshCustomer.GetFromJsonAsync<List<AfterSalesCaseDto>>("/api/v1/after-sales/cases", JsonOpts))!);
+        Assert.NotNull(await freshCustomer.GetFromJsonAsync<List<PaymentTransactionDto>>($"/api/v1/orders/{order.Id}/payments", JsonOpts));
+        Assert.NotNull(await freshCustomer.GetFromJsonAsync<List<RefundRecordDto>>("/api/v1/refunds", JsonOpts));
+
+        // 7. Review Summary + Weekly Leaderboard
+        var revSummary = await _client.GetFromJsonAsync<ProductReviewSummaryDto>($"/api/v1/reviews/product/{prod.Id}/summary", JsonOpts);
+        Assert.NotNull(revSummary);
+        var weeklyBoard = await _client.GetFromJsonAsync<List<LeaderboardEntryDto>>("/api/v1/leaderboard/weekly", JsonOpts);
+        Assert.NotNull(weeklyBoard);
+    }
+
     private sealed class FakeHostEnvironment : IHostEnvironment
     {
         public string EnvironmentName { get; set; } = Environments.Production;

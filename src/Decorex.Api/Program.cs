@@ -248,6 +248,7 @@ builder.Services.AddScoped<CatalogAndCustomService>();
 builder.Services.AddScoped<CheckoutPaymentShippingService>();
 builder.Services.AddScoped<EngagementAndSupportService>();
 builder.Services.AddScoped<OperationalMaintenanceService>();
+builder.Services.AddScoped<FrontendCompletionService>();
 builder.Services.AddHostedService<OperationalBackgroundWorker>();
 
 var app = builder.Build();

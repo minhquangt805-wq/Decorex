@@ -112,6 +112,8 @@ public class CustomDesignRequest
     public DateOnly? DesiredDate { get; set; }
     public CustomRequestStatus Status { get; set; } = CustomRequestStatus.Submitted;
     public Guid? ConvertedOrderId { get; set; }
+    public int ReminderCount { get; set; }
+    public DateTimeOffset? LastReminderSentAtUtc { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public List<CustomDesignMessage> Messages { get; set; } = new();
