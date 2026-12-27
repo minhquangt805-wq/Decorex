@@ -17,7 +17,7 @@ namespace Decorex.Api.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.5")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -31,6 +31,9 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool?>("CustomerAcceptedDelay")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("InspectionPassed")
                         .HasColumnType("boolean");
 
@@ -40,6 +43,9 @@ namespace Decorex.Api.Data.Migrations
 
                     b.Property<Guid>("OrderId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateOnly?>("ProposedNewDeadline")
+                        .HasColumnType("date");
 
                     b.Property<string>("Reason")
                         .IsRequired()
@@ -444,6 +450,12 @@ namespace Decorex.Api.Data.Migrations
 
                     b.Property<DateOnly?>("DesiredDate")
                         .HasColumnType("date");
+
+                    b.Property<DateTimeOffset?>("LastReminderSentAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("ReminderCount")
+                        .HasColumnType("integer");
 
                     b.Property<int>("Status")
                         .HasColumnType("integer");
@@ -938,6 +950,9 @@ namespace Decorex.Api.Data.Migrations
 
                     b.Property<Guid>("OrderId")
                         .HasColumnType("uuid");
+
+                    b.Property<int>("PreparationStatus")
+                        .HasColumnType("integer");
 
                     b.Property<string>("ProductNameSnapshot")
                         .IsRequired()

@@ -149,3 +149,10 @@ public enum MediaAccessScope
     PrivateShipmentProof,
     PublicReview
 }
+
+public enum ItemPreparationStatus
+{
+    Pending,
+    InProgress,
+    ReadyToShip
+}

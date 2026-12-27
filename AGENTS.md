@@ -3,9 +3,9 @@
 ## 1. Current Status & Collaboration Model
 
 - **Architecture (`ADR-01`):** Independently runnable **ASP.NET Core Web API (.NET 10) + PostgreSQL 16 + EF Core 10 + ASP.NET Core Identity + SignalR** Modular Monolith (`Decorex.slnx` → `src/Decorex.Api`, `tests/Decorex.Tests`). **Do not introduce Blazor.**
-- **Current Milestone:** Backend Foundation (`v0.1.0-backend-foundation`+) is implemented, migrated, seeded for Development, OpenAPI-documented (`openapi/openapi.v1.json`, `docs/FRONTEND_INTEGRATION.md`), and verified with automated PostgreSQL integration tests using clearly labelled `LocalSimulation` adapters.
-- **Deferred UI Handoff:** Visual UI design and frontend implementation (**Next.js + React + TypeScript**) remain deferred until the project owner provides design direction. The backend backbone on GitHub is maintained so collaborators or frontend agents can clone, run, test, and integrate the UI independently.
-- **Unverified Live Integrations:** Real GHN, SePay, SMTP, and Free AI credentials have **not** been configured or live-tested (Gate G4). Never claim live integration verification without executed evidence.
+- **Current Milestone & Final Backend Completion Objective:** Deliver a **feature-complete, UI-independent backend** (`v0.2.0-backend-complete`) implementing every confirmed functional requirement, business rule, API contract, authorization boundary, background job, notification, and exception flow — NOT a minimal skeleton.
+- **Acceptance Litmus Test:** A subsequent Frontend AI agent must be able to clone this repository and build the entire **Next.js + React + TypeScript** website solely by building UI and connecting to existing APIs — without inventing core business logic, redesigning the database, or creating missing core APIs.
+- **Deferred UI & External-Credential Exceptions:** Visual UI design and frontend implementation remain intentionally deferred. Only tasks that genuinely require real external service accounts/credentials (GHN, SePay, SMTP, Free AI), real Seller commercial onboarding inputs (`O01–O10`), live integration verification, or full post-UI UAT remain outside `v0.2.0-backend-complete` and are explicitly documented as such.
 
 ---
 
