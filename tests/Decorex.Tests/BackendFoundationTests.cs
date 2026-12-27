@@ -1,0 +1,454 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Decorex.Api.Contracts;
+using Decorex.Api.Data;
+using Decorex.Api.Domain.Enums;
+using Decorex.Api.Shared;
+using Decorex.Api.Shared.Adapters;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting;
+
+namespace Decorex.Tests;
+
+public sealed class DecorexApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
+{
+    public static string TestConnectionString =>
+        Environment.GetEnvironmentVariable("DECOREX_TEST_CONNECTION")
+        ?? "Host=127.0.0.1;Port=55440;Database=decorex_test;Username=postgres;Password=postgres_dev_only";
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseEnvironment("Development");
+        builder.UseSetting("ConnectionStrings:DefaultConnection", TestConnectionString);
+        builder.UseSetting("DevSeed:Enabled", "false");
+        builder.UseSetting("Swagger:Enabled", "true");
+        builder.UseSetting("Providers:PaymentMode", "LocalSimulation");
+        builder.UseSetting("Providers:ShippingMode", "LocalSimulation");
+        builder.UseSetting("Providers:EmailMode", "LocalSimulation");
+        builder.UseSetting("Providers:AiMode", "LocalSimulation");
+        builder.UseSetting("Providers:SePayWebhookSecret", "test-sepay-secret-123");
+    }
+
+    public async Task InitializeAsync()
+    {
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.EnsureDeletedAsync();
+        var env = scope.ServiceProvider.GetRequiredService<IHostEnvironment>();
+        var seedConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["DevSeed:Enabled"] = "true" })
+            .Build();
+        await DevelopmentDataSeeder.SeedAsync(Services, env, seedConfig);
+    }
+
+    public new Task DisposeAsync() => Task.CompletedTask;
+}
+
+public sealed class BackendFoundationTests : IClassFixture<DecorexApiFactory>
+{
+    private readonly DecorexApiFactory _factory;
+    private readonly HttpClient _client;
+    private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    public BackendFoundationTests(DecorexApiFactory factory)
+    {
+        _factory = factory;
+        _client = factory.CreateClient();
+    }
+
+    private async Task<HttpClient> CreateAuthenticatedClientAsync(string email, string password = DevelopmentDataSeeder.DevPassword)
+    {
+        var client = _factory.CreateClient();
+        var resp = await client.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest(email, password, IssueCookie: false));
+        resp.EnsureSuccessStatusCode();
+        var auth = await resp.Content.ReadFromJsonAsync<AuthResponse>(JsonOpts);
+        Assert.NotNull(auth);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", auth!.AccessToken);
+        return client;
+    }
+
+    [Fact]
+    public async Task HealthChecks_And_OpenApiDocument_Work()
+    {
+        var live = await _client.GetAsync("/health/live");
+        Assert.Equal(HttpStatusCode.OK, live.StatusCode);
+
+        var ready = await _client.GetAsync("/health/ready");
+        Assert.Equal(HttpStatusCode.OK, ready.StatusCode);
+
+        var swagger = await _client.GetAsync("/swagger/v1/swagger.json");
+        Assert.Equal(HttpStatusCode.OK, swagger.StatusCode);
+        var doc = await swagger.Content.ReadAsStringAsync();
+        Assert.Contains("/api/v1/auth/login", doc);
+        Assert.Contains("/api/v1/orders", doc);
+        Assert.Contains("/api/v1/webhooks/sepay", doc);
+    }
+
+    [Fact]
+    public async Task AuthorizationBoundaries_OwnerSellerCustomer_AreEnforcedServerSide()
+    {
+        var owner = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.OwnerEmail);
+        var seller = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.SellerEmail);
+        var customer1 = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.Customer1Email);
+        var customer2 = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.Customer2Email);
+
+        // 1. Owner CANNOT mutate Seller StoreSettings (ADR-08)
+        var settings = await owner.GetFromJsonAsync<StoreSettingsDto>("/api/v1/store/settings", JsonOpts);
+        Assert.NotNull(settings);
+        var ownerEditSettings = await owner.PutAsJsonAsync("/api/v1/store/settings", new UpdateStoreSettingsRequest(
+            settings!.StoreNameVi, settings.StoreNameEn, settings.ContactPhone, settings.ContactEmail,
+            settings.PickupAddressLine, settings.PickupProvinceCode, settings.PickupWardCode,
+            false, true, 2_000_000, 0, 30, 50, 30, 25, false, true, true));
+        Assert.Equal(HttpStatusCode.Forbidden, ownerEditSettings.StatusCode);
+
+        // 2. Seller CANNOT view Owner audit log or list/invite Sellers
+        Assert.Equal(HttpStatusCode.Forbidden, (await seller.GetAsync("/api/v1/audit-events")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await seller.GetAsync("/api/v1/owner/sellers")).StatusCode);
+
+        // 3. Owner CAN view audit log & analytics
+        Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync("/api/v1/audit-events")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync("/api/v1/analytics/summary")).StatusCode);
+
+        // 4. Policy AuthorityScope enforcement: Owner cannot edit SellerCommercial; Seller cannot edit OwnerLegal
+        var ownerEditCommercial = await owner.PutAsJsonAsync("/api/v1/policies/return-and-refund",
+            new UpdatePolicyRequest("Test", "Test", "Body", "Body", false));
+        Assert.Equal(HttpStatusCode.Forbidden, ownerEditCommercial.StatusCode);
+
+        var sellerEditLegal = await seller.PutAsJsonAsync("/api/v1/policies/privacy-policy",
+            new UpdatePolicyRequest("Test", "Test", "Body", "Body", false));
+        Assert.Equal(HttpStatusCode.Forbidden, sellerEditLegal.StatusCode);
+
+        // 5. Private Custom Request isolation: Customer2 and Owner CANNOT read Customer1's custom request
+        var c1Custom = await customer1.GetFromJsonAsync<List<CustomRequestDetailDto>>("/api/v1/custom-requests", JsonOpts);
+        Assert.NotNull(c1Custom);
+        Assert.NotEmpty(c1Custom!);
+        var privateId = c1Custom[0].Id;
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await customer2.GetAsync($"/api/v1/custom-requests/{privateId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await owner.GetAsync($"/api/v1/custom-requests/{privateId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await seller.GetAsync($"/api/v1/custom-requests/{privateId}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Localities_Validation_And_PrerequisiteMissing_Contract_Work()
+    {
+        var customer1 = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.Customer1Email);
+
+        var provinces = await _client.GetFromJsonAsync<List<ProvinceDto>>("/api/v1/localities/provinces", JsonOpts);
+        Assert.NotNull(provinces);
+        Assert.Contains(provinces!, p => p.Code == "VN-HN");
+
+        // Mismatched ward under wrong province -> 400 INVALID_LOCALITY
+        var badAddr = await customer1.PostAsJsonAsync("/api/v1/addresses", new UpsertCustomerAddressRequest(
+            "Test User", "0901234567", "VN-HN", "VN-HCM-001", "123 Street", false));
+        Assert.Equal(HttpStatusCode.BadRequest, badAddr.StatusCode);
+        var badBody = await badAddr.Content.ReadAsStringAsync();
+        Assert.Contains("INVALID_LOCALITY", badBody);
+
+        // Checkout with non-existent address -> 409 PREREQUISITE_MISSING with remediationRoute
+        var prereqResp = await customer1.PostAsJsonAsync("/api/v1/checkout/preview",
+            new CheckoutPreviewRequest(Guid.NewGuid()));
+        Assert.Equal(HttpStatusCode.Conflict, prereqResp.StatusCode);
+        var prereqBody = await prereqResp.Content.ReadAsStringAsync();
+        Assert.Contains("PREREQUISITE_MISSING", prereqBody);
+        Assert.Contains("/account/addresses", prereqBody);
+    }
+
+    [Fact]
+    public async Task EndToEnd_MixedOrder_SePayWebhook_Q08ShippingVariance_Cod_Review_And_RefundCap()
+    {
+        var customer1 = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.Customer1Email);
+        var seller = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.SellerEmail);
+
+        // 1. Fetch seeded stocked + backorder products and customer address
+        var stockedProd = await _client.GetFromJsonAsync<ProductDetailDto>("/api/v1/catalog/products/sunflower-crochet-bouquet", JsonOpts);
+        var backorderProd = await _client.GetFromJsonAsync<ProductDetailDto>("/api/v1/catalog/products/pastel-bunny-amigurumi", JsonOpts);
+        var addresses = await customer1.GetFromJsonAsync<List<CustomerAddressDto>>("/api/v1/addresses", JsonOpts);
+        Assert.NotNull(stockedProd);
+        Assert.NotNull(backorderProd);
+        Assert.NotEmpty(addresses!);
+
+        var stockedVariant = stockedProd!.Variants[0];
+        var backorderVariant = backorderProd!.Variants[0];
+        Assert.Equal(ProductAvailabilityStatus.InStock, stockedVariant.AvailabilityStatus);
+        Assert.Equal(ProductAvailabilityStatus.MadeToOrder, backorderVariant.AvailabilityStatus);
+
+        // 2. Add both to cart (mixed cart!)
+        await (await customer1.PostAsJsonAsync("/api/v1/cart/items", new AddCartItemRequest(stockedVariant.Id, 1))).EnsureSuccessStatusCode().Content.ReadAsStringAsync();
+        var cartResp = await customer1.PostAsJsonAsync("/api/v1/cart/items", new AddCartItemRequest(backorderVariant.Id, 1));
+        cartResp.EnsureSuccessStatusCode();
+        var cart = await cartResp.Content.ReadFromJsonAsync<CartDto>(JsonOpts);
+        Assert.True(cart!.ContainsMixedAvailability);
+
+        // 3. Place Split Delivery order with WELCOME30K voucher and COD remaining balance
+        var orderResp = await customer1.PostAsJsonAsync("/api/v1/orders", new PlaceOrderRequest(
+            addresses![0].Id,
+            DeliveryMode: DeliveryMode.Split,
+            VoucherCode: "WELCOME30K",
+            PreferCodForRemainingBalance: true));
+        Assert.Equal(HttpStatusCode.Created, orderResp.StatusCode);
+        var order = await orderResp.Content.ReadFromJsonAsync<OrderDetailDto>(JsonOpts);
+        Assert.NotNull(order);
+        Assert.Equal(DeliveryMode.Split, order!.DeliveryMode);
+        Assert.Equal(2, order.Shipments.Count);
+        Assert.Equal(30_000, order.VoucherDiscountVnd);
+        Assert.Equal(30_000, order.Items.Sum(i => i.AllocatedDiscountVnd)); // Exact integer-VND largest-remainder sum!
+
+        var depositOb = order.Obligations.First(o => o.Type != ObligationType.CodBalance);
+
+        // 4. SePay Webhook: invalid key -> 401
+        var badWebhook = await _client.PostAsJsonAsync("/api/v1/webhooks/sepay",
+            new SePayWebhookPayload($"EVT-BAD-{Guid.NewGuid():N}", "in", depositOb.AmountVnd, depositOb.PaymentReference, "SIM", "000"));
+        Assert.Equal(HttpStatusCode.Unauthorized, badWebhook.StatusCode);
+
+        // 5. SePay Webhook: valid key -> settles deposit & confirms order
+        var eventId = $"SEPAY-{Guid.NewGuid():N}";
+        using var validReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/sepay")
+        {
+            Content = JsonContent.Create(new SePayWebhookPayload(eventId, "in", depositOb.AmountVnd, $"CK {depositOb.PaymentReference}", "SIM", "000"))
+        };
+        validReq.Headers.TryAddWithoutValidation("Authorization", "Apikey test-sepay-secret-123");
+        var webhookResp = await _client.SendAsync(validReq);
+        webhookResp.EnsureSuccessStatusCode();
+        var webhookResult = await webhookResp.Content.ReadFromJsonAsync<WebhookProcessingResult>(JsonOpts);
+        Assert.True(webhookResult!.Accepted);
+        Assert.False(webhookResult.DuplicateIgnored);
+        Assert.Equal(order.Id, webhookResult.MatchedOrderId);
+
+        // 6. Duplicate SePay Webhook -> idempotent ignore!
+        using var dupReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/sepay")
+        {
+            Content = JsonContent.Create(new SePayWebhookPayload(eventId, "in", depositOb.AmountVnd, $"CK {depositOb.PaymentReference}", "SIM", "000"))
+        };
+        dupReq.Headers.TryAddWithoutValidation("Authorization", "Apikey test-sepay-secret-123");
+        var dupResp = await _client.SendAsync(dupReq);
+        dupResp.EnsureSuccessStatusCode();
+        var dupResult = await dupResp.Content.ReadFromJsonAsync<WebhookProcessingResult>(JsonOpts);
+        Assert.True(dupResult!.DuplicateIgnored);
+
+        // 7. Unmatched SePay Webhook -> preserved for reconciliation!
+        using var unmatchedReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/sepay")
+        {
+            Content = JsonContent.Create(new SePayWebhookPayload($"UNM-{Guid.NewGuid():N}", "in", 99_000, "UNKNOWN REF 999", "SIM", "000"))
+        };
+        unmatchedReq.Headers.TryAddWithoutValidation("Authorization", "Apikey test-sepay-secret-123");
+        var unmatchedResp = await _client.SendAsync(unmatchedReq);
+        unmatchedResp.EnsureSuccessStatusCode();
+        var unmatchedResult = await unmatchedResp.Content.ReadFromJsonAsync<WebhookProcessingResult>(JsonOpts);
+        Assert.Equal("PreservedAsUnmatched", unmatchedResult!.Status);
+
+        // 8. Seller dispatches shipments; test Q08 Seller-absorbed shipping variance (+10,000 VND actual > agreed)
+        var ship1 = order.Shipments[0];
+        var dispatch1Resp = await seller.PostAsJsonAsync($"/api/v1/shipments/{ship1.Id}/dispatch",
+            new DispatchShipmentRequest(CarrierMode.Ghn, ActualCarrierFeeVnd: ship1.AgreedCustomerFeeVnd + 10_000));
+        dispatch1Resp.EnsureSuccessStatusCode();
+        var dispatched1 = await dispatch1Resp.Content.ReadFromJsonAsync<ShipmentDto>(JsonOpts);
+        Assert.Equal(10_000, dispatched1!.SellerVarianceVnd);
+        Assert.Equal(ship1.AgreedCustomerFeeVnd, dispatched1.AgreedCustomerFeeVnd); // Customer fee untouched!
+
+        var ship2 = order.Shipments[1];
+        (await seller.PostAsJsonAsync($"/api/v1/shipments/{ship2.Id}/dispatch", new DispatchShipmentRequest(CarrierMode.Ghn))).EnsureSuccessStatusCode();
+        (await seller.PostAsJsonAsync($"/api/v1/shipments/{ship2.Id}/cod-collection", new RecordCodCollectionRequest(ship2.CodExpectedVnd, "GHN-POD-01"))).EnsureSuccessStatusCode();
+        (await seller.PostAsJsonAsync($"/api/v1/shipments/{ship2.Id}/cod-remittance", new RecordCodRemittanceRequest(ship2.CodExpectedVnd, "VCB-REM-01"))).EnsureSuccessStatusCode();
+
+        // 9. Mark delivered + Customer confirms receipt (Q09) -> Completed
+        (await seller.PostAsync($"/api/v1/shipments/{ship1.Id}/delivered", null)).EnsureSuccessStatusCode();
+        (await seller.PostAsync($"/api/v1/shipments/{ship2.Id}/delivered", null)).EnsureSuccessStatusCode();
+        (await customer1.PostAsync($"/api/v1/shipments/{ship1.Id}/confirm-receipt", null)).EnsureSuccessStatusCode();
+        (await customer1.PostAsync($"/api/v1/shipments/{ship2.Id}/confirm-receipt", null)).EnsureSuccessStatusCode();
+
+        // 10. Verified Review + Seller Reply
+        var revResp = await customer1.PostAsJsonAsync("/api/v1/reviews",
+            new CreateReviewRequest(stockedProd.Id, order.Id, 5, "Hoa len rất đẹp và tỉ mỉ!", IsAnonymous: true, AllowPublicCustomPhoto: false));
+        Assert.Equal(HttpStatusCode.Created, revResp.StatusCode);
+        var rev = await revResp.Content.ReadFromJsonAsync<ProductReviewDto>(JsonOpts);
+        Assert.Contains("***", rev!.AuthorDisplayName);
+        (await seller.PostAsJsonAsync($"/api/v1/reviews/{rev.Id}/reply", new SellerReplyReviewRequest("Cảm ơn bạn đã ủng hộ tiệm!"))).EnsureSuccessStatusCode();
+
+        // 11. After-Sales Case + Inspection-Gated Restock + Refund Cap Guard
+        var caseResp = await customer1.PostAsJsonAsync("/api/v1/after-sales/cases",
+            new OpenAfterSalesCaseRequest(order.Id, AfterSalesType.Return, "Minor yarn pull"));
+        Assert.Equal(HttpStatusCode.Created, caseResp.StatusCode);
+        var afterSales = await caseResp.Content.ReadFromJsonAsync<AfterSalesCaseDto>(JsonOpts);
+
+        var resolveResp = await seller.PatchAsJsonAsync($"/api/v1/after-sales/cases/{afterSales!.Id}/resolve",
+            new ResolveAfterSalesCaseRequest(AfterSalesStatus.Resolved, InspectionPassed: true, RestoreStockIfEligible: true, "Approved partial refund"));
+        resolveResp.EnsureSuccessStatusCode();
+
+        // Refund exceeding paid balance -> 400 REFUND_EXCEEDS_PAID_BALANCE
+        var overRefund = await seller.PostAsJsonAsync("/api/v1/refunds",
+            new CreateRefundRequest(order.Id, afterSales.Id, $"OVER-{Guid.NewGuid():N}", 50_000_000));
+        Assert.Equal(HttpStatusCode.BadRequest, overRefund.StatusCode);
+        Assert.Contains("REFUND_EXCEEDS_PAID_BALANCE", await overRefund.Content.ReadAsStringAsync());
+
+        // Valid partial refund + idempotent replay
+        var idemKey = $"REF-{Guid.NewGuid():N}";
+        var ref1 = await seller.PostAsJsonAsync("/api/v1/refunds", new CreateRefundRequest(order.Id, afterSales.Id, idemKey, 50_000));
+        Assert.Equal(HttpStatusCode.Created, ref1.StatusCode);
+        var ref1Dto = await ref1.Content.ReadFromJsonAsync<RefundRecordDto>(JsonOpts);
+
+        var ref2 = await seller.PostAsJsonAsync("/api/v1/refunds", new CreateRefundRequest(order.Id, afterSales.Id, idemKey, 50_000));
+        Assert.Equal(HttpStatusCode.Created, ref2.StatusCode);
+        var ref2Dto = await ref2.Content.ReadFromJsonAsync<RefundRecordDto>(JsonOpts);
+        Assert.Equal(ref1Dto!.Id, ref2Dto!.Id); // Exact same record, zero duplicate refund!
+    }
+
+    [Fact]
+    public async Task CustomDesignFlow_CommercializationConsent_And_Q04ShippingAdjustment_Work()
+    {
+        var customer2 = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.Customer2Email);
+        var seller = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.SellerEmail);
+
+        var reqResp = await customer2.PostAsJsonAsync("/api/v1/custom-requests",
+            new CreateCustomRequestDto("Custom Crochet Corgi", "20cm corgi with scarf", 700_000, DateOnly.FromDateTime(DateTime.UtcNow.AddDays(20))));
+        Assert.Equal(HttpStatusCode.Created, reqResp.StatusCode);
+        var customReq = await reqResp.Content.ReadFromJsonAsync<CustomRequestDetailDto>(JsonOpts);
+
+        // Design proposal & approval
+        var revResp = await seller.PostAsJsonAsync($"/api/v1/custom-requests/{customReq!.Id}/revisions",
+            new ProposeDesignRevisionRequest("Sketch v1 with caramel yarn", null));
+        revResp.EnsureSuccessStatusCode();
+        var rev = await revResp.Content.ReadFromJsonAsync<CustomDesignRevisionDto>(JsonOpts);
+        (await customer2.PostAsync($"/api/v1/custom-requests/{customReq.Id}/revisions/{rev!.Id}/approve", null)).EnsureSuccessStatusCode();
+
+        // Quote & acceptance
+        var quoteResp = await seller.PostAsJsonAsync($"/api/v1/custom-requests/{customReq.Id}/quotes",
+            new CreateCustomQuoteRequest(680_000, 35_000, 300_000, 10, 7));
+        quoteResp.EnsureSuccessStatusCode();
+        var quote = await quoteResp.Content.ReadFromJsonAsync<CustomQuoteDto>(JsonOpts);
+        (await customer2.PostAsync($"/api/v1/custom-requests/{customReq.Id}/quotes/{quote!.Id}/accept", null)).EnsureSuccessStatusCode();
+
+        // Separate commercialization consent (customer declines)
+        (await seller.PostAsync($"/api/v1/custom-requests/{customReq.Id}/commercialization-consent/request", null)).EnsureSuccessStatusCode();
+        var consentResp = await customer2.PostAsJsonAsync($"/api/v1/custom-requests/{customReq.Id}/commercialization-consent/respond",
+            new CommercializationConsentRequest(Granted: false, "Keep private"));
+        consentResp.EnsureSuccessStatusCode();
+        var afterConsent = await consentResp.Content.ReadFromJsonAsync<CustomRequestDetailDto>(JsonOpts);
+        Assert.Equal(false, afterConsent!.CustomerGrantedCommercialization);
+
+        // Place order from accepted custom quote + Q04 custom shipping increase requires approval
+        var addresses = await customer2.GetFromJsonAsync<List<CustomerAddressDto>>("/api/v1/addresses", JsonOpts);
+        var orderResp = await customer2.PostAsJsonAsync("/api/v1/orders", new PlaceOrderRequest(
+            addresses![0].Id, AcceptedCustomRequestId: customReq.Id));
+        Assert.Equal(HttpStatusCode.Created, orderResp.StatusCode);
+        var order = await orderResp.Content.ReadFromJsonAsync<OrderDetailDto>(JsonOpts);
+
+        var adjResp = await seller.PostAsJsonAsync($"/api/v1/orders/{order!.Id}/shipping-adjustments",
+            new ProposeCustomShippingAdjustmentRequest(50_000, "Bulky gift box volumetric weight"));
+        adjResp.EnsureSuccessStatusCode();
+        var adjOb = await adjResp.Content.ReadFromJsonAsync<PaymentObligationDto>(JsonOpts);
+        Assert.Equal(ObligationStatus.AwaitingCustomerApproval, adjOb!.Status);
+        Assert.Equal(15_000, adjOb.AmountVnd);
+
+        var approveAdj = await customer2.PostAsync($"/api/v1/orders/{order.Id}/shipping-adjustments/{adjOb.Id}/approve", null);
+        approveAdj.EnsureSuccessStatusCode();
+        var updatedOrder = await customer2.GetFromJsonAsync<OrderDetailDto>($"/api/v1/orders/{order.Id}", JsonOpts);
+        Assert.Equal(50_000, updatedOrder!.AgreedShippingFeeVnd);
+    }
+
+    [Fact]
+    public async Task ExternalProviderFailure_Returns503_And_AiIsReadOnly_And_ProductionGuardBlocksMocks()
+    {
+        var customer1 = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.Customer1Email);
+        var addresses = await customer1.GetFromJsonAsync<List<CustomerAddressDto>>("/api/v1/addresses", JsonOpts);
+        var stockedProd = await _client.GetFromJsonAsync<ProductDetailDto>("/api/v1/catalog/products/sunflower-crochet-bouquet", JsonOpts);
+        await customer1.PostAsJsonAsync("/api/v1/cart/items", new AddCartItemRequest(stockedProd!.Variants[0].Id, 1));
+
+        // 1. Inject shipping outage -> 503 EXTERNAL_PROVIDER_UNAVAILABLE
+        var faults = _factory.Services.GetRequiredService<SimulationFaultInjector>();
+        try
+        {
+            faults.FailShipping = true;
+            var failResp = await customer1.PostAsJsonAsync("/api/v1/checkout/preview", new CheckoutPreviewRequest(addresses![0].Id));
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, failResp.StatusCode);
+            Assert.Contains("EXTERNAL_PROVIDER_UNAVAILABLE", await failResp.Content.ReadAsStringAsync());
+        }
+        finally
+        {
+            faults.Reset();
+        }
+
+        // 2. AI Support is read-only & clearly marked simulated
+        var aiResp = await _client.PostAsJsonAsync("/api/v1/ai/ask", new AiSupportQueryRequest("Shop có hoa tốt nghiệp không?", "vi"));
+        aiResp.EnsureSuccessStatusCode();
+        var ai = await aiResp.Content.ReadFromJsonAsync<AiSupportQueryResponse>(JsonOpts);
+        Assert.True(ai!.IsReadOnly);
+        Assert.True(ai.IsSimulated);
+
+        // 3. ProductionSafetyGuard blocks LocalSimulation and DevSeed in Production
+        var prodConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DevSeed:Enabled"] = "true",
+                ["Providers:PaymentMode"] = "LocalSimulation"
+            })
+            .Build();
+        var fakeProdEnv = new FakeHostEnvironment { EnvironmentName = Environments.Production };
+        Assert.Throws<InvalidOperationException>(() => ProductionSafetyGuard.EnforceOrThrow(fakeProdEnv, prodConfig));
+    }
+
+    [Fact]
+    public async Task Onboarding_SellerInvite_LockUnlock_Cms_Notifications_Membership_And_Leaderboard_Work()
+    {
+        var owner = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.OwnerEmail);
+        var seller = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.SellerEmail);
+        var customer1 = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.Customer1Email);
+
+        // 1. Onboarding checklists for all 3 roles
+        var cChecklist = await customer1.GetFromJsonAsync<OnboardingChecklistDto>("/api/v1/onboarding/checklist", JsonOpts);
+        var sChecklist = await seller.GetFromJsonAsync<OnboardingChecklistDto>("/api/v1/onboarding/checklist", JsonOpts);
+        var oChecklist = await owner.GetFromJsonAsync<OnboardingChecklistDto>("/api/v1/onboarding/checklist", JsonOpts);
+        Assert.True(cChecklist!.Completed);
+        Assert.True(sChecklist!.Completed);
+        Assert.True(oChecklist!.Completed);
+
+        // 2. Owner invites a new Seller -> Seller accepts -> Owner locks -> login blocked (401)
+        var newSellerEmail = $"seller-{Guid.NewGuid():N}@decorex.local";
+        var invResp = await owner.PostAsJsonAsync("/api/v1/owner/sellers/invite", new InviteSellerRequest(newSellerEmail, "Invited Seller"));
+        Assert.Equal(HttpStatusCode.Created, invResp.StatusCode);
+        var inv = await invResp.Content.ReadFromJsonAsync<InviteSellerResponse>(JsonOpts);
+
+        var acceptResp = await _client.PostAsJsonAsync("/api/v1/auth/accept-seller-invitation",
+            new AcceptSellerInvitationRequest(newSellerEmail, inv!.InvitationToken, "SellerPass@123"));
+        acceptResp.EnsureSuccessStatusCode();
+        var accepted = await acceptResp.Content.ReadFromJsonAsync<AuthResponse>(JsonOpts);
+        Assert.Contains("Seller", accepted!.User.Roles);
+
+        (await owner.PostAsync($"/api/v1/owner/sellers/{accepted.User.Id}/lock", null)).EnsureSuccessStatusCode();
+        var lockedLogin = await _client.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest(newSellerEmail, "SellerPass@123", false));
+        Assert.Equal(HttpStatusCode.Unauthorized, lockedLogin.StatusCode);
+
+        // 3. CMS blocks, Notifications, Membership & Leaderboard
+        var cms = await _client.GetFromJsonAsync<List<CmsBlockDto>>("/api/v1/cms/blocks", JsonOpts);
+        Assert.NotEmpty(cms!);
+
+        var notifications = await customer1.GetFromJsonAsync<List<NotificationDto>>("/api/v1/notifications", JsonOpts);
+        Assert.NotEmpty(notifications!);
+        (await customer1.PostAsync($"/api/v1/notifications/{notifications![0].Id}/read", null)).EnsureSuccessStatusCode();
+
+        var membership = await customer1.GetFromJsonAsync<MembershipSummaryDto>("/api/v1/membership/me", JsonOpts);
+        Assert.NotNull(membership);
+
+        var leaderboard = await _client.GetFromJsonAsync<List<LeaderboardEntryDto>>("/api/v1/leaderboard", JsonOpts);
+        Assert.NotNull(leaderboard);
+    }
+
+    private sealed class FakeHostEnvironment : IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = Environments.Production;
+        public string ApplicationName { get; set; } = "Decorex.Api";
+        public string ContentRootPath { get; set; } = "/";
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+    }
+}
