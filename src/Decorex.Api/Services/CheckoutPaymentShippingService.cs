@@ -143,6 +143,9 @@ public sealed class CheckoutPaymentShippingService
 
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
 
+        // ADR-02 deterministic transaction-scoped PostgreSQL lock preventing concurrent stock/voucher overselling
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+
         var (cart, customRequest, customQuote) = await LoadCheckoutSourcesAsync(customerId, req.AcceptedCustomRequestId, ct);
         var subtotal = cart.Items.Sum(i => i.Variant.PriceVnd * i.Quantity) + (customQuote?.ItemPriceVnd ?? 0);
         var (voucher, discountVnd) = await ValidateVoucherAsync(customerId, req.VoucherCode, subtotal, ct);
@@ -415,96 +418,104 @@ public sealed class CheckoutPaymentShippingService
             return new WebhookProcessingResult(true, DuplicateIgnored: true, "DuplicateIgnored", null, 0);
         }
 
-        await using var tx = await _db.Database.BeginTransactionAsync(ct);
-
-        _db.WebhookEvents.Add(new WebhookEvent
+        try
         {
-            ProviderName = _paymentProvider.ProviderName,
-            ExternalEventId = payload.Id,
-            PayloadJson = JsonSerializer.Serialize(payload),
-            Processed = true
-        });
+            await using var tx = await _db.Database.BeginTransactionAsync(ct);
 
-        // Match payment reference inside transfer content
-        var obligation = await _db.PaymentObligations
-            .Where(ob => ob.Status == ObligationStatus.Pending || ob.Status == ObligationStatus.PartiallyPaid)
-            .ToListAsync(ct);
-
-        var matched = obligation.FirstOrDefault(ob =>
-            payload.Content.Contains(ob.PaymentReference, StringComparison.OrdinalIgnoreCase));
-
-        if (matched is null)
-        {
-            // Preserve unmatched incoming funds for Seller reconciliation (NEVER discard)
-            _db.PaymentTransactions.Add(new PaymentTransaction
+            _db.WebhookEvents.Add(new WebhookEvent
             {
-                OrderId = null,
                 ProviderName = _paymentProvider.ProviderName,
-                ProviderTransactionId = payload.Id,
-                PaymentReference = payload.Content,
-                AmountVnd = payload.TransferAmount,
-                Status = PaymentTransactionStatus.Unmatched,
-                IsSimulated = _paymentProvider.IsSimulated,
-                RawPayloadJson = JsonSerializer.Serialize(payload)
+                ExternalEventId = payload.Id,
+                PayloadJson = JsonSerializer.Serialize(payload),
+                Processed = true
             });
             await _db.SaveChangesAsync(ct);
-            await tx.CommitAsync(ct);
-            return new WebhookProcessingResult(true, false, "PreservedAsUnmatched", null, 0);
-        }
 
-        var order = await LoadOrderFullAsync(matched.OrderId, ct);
-        var paymentTx = new PaymentTransaction
-        {
-            OrderId = order.Id,
-            ProviderName = _paymentProvider.ProviderName,
-            ProviderTransactionId = payload.Id,
-            PaymentReference = matched.PaymentReference,
-            AmountVnd = payload.TransferAmount,
-            Status = PaymentTransactionStatus.Verified,
-            IsSimulated = _paymentProvider.IsSimulated,
-            RawPayloadJson = JsonSerializer.Serialize(payload)
-        };
-        _db.PaymentTransactions.Add(paymentTx);
+            // Match payment reference inside transfer content
+            var obligation = await _db.PaymentObligations
+                .Where(ob => ob.Status == ObligationStatus.Pending || ob.Status == ObligationStatus.PartiallyPaid)
+                .ToListAsync(ct);
 
-        var remainingOnObligation = Math.Max(0, matched.AmountVnd - matched.PaidAmountVnd);
-        var alloc = Math.Min(payload.TransferAmount, remainingOnObligation);
+            var matched = obligation.FirstOrDefault(ob =>
+                payload.Content.Contains(ob.PaymentReference, StringComparison.OrdinalIgnoreCase));
 
-        _db.PaymentAllocations.Add(new PaymentAllocation
-        {
-            PaymentTransactionId = paymentTx.Id,
-            PaymentObligationId = matched.Id,
-            AllocatedAmountVnd = alloc
-        });
-
-        matched.PaidAmountVnd += alloc;
-        matched.Status = matched.PaidAmountVnd >= matched.AmountVnd ? ObligationStatus.Paid : ObligationStatus.PartiallyPaid;
-        order.PaidAmountVnd += payload.TransferAmount;
-
-        if (order.Status == OrderStatus.PendingPayment && matched.Status == ObligationStatus.Paid)
-        {
-            order.Status = OrderStatus.Confirmed;
-            var reservations = await _db.StockReservations.Where(r => r.OrderId == order.Id && !r.IsCommitted && !r.IsReleased).ToListAsync(ct);
-            foreach (var r in reservations)
+            if (matched is null)
             {
-                r.IsCommitted = true;
-                if (!r.IsBackorderAllocation)
+                // Preserve unmatched incoming funds for Seller reconciliation (NEVER discard)
+                _db.PaymentTransactions.Add(new PaymentTransaction
                 {
-                    var variant = await _db.ProductVariants.FindAsync(new object[] { r.VariantId }, ct);
-                    if (variant is not null)
+                    OrderId = null,
+                    ProviderName = _paymentProvider.ProviderName,
+                    ProviderTransactionId = payload.Id,
+                    PaymentReference = payload.Content,
+                    AmountVnd = payload.TransferAmount,
+                    Status = PaymentTransactionStatus.Unmatched,
+                    IsSimulated = _paymentProvider.IsSimulated,
+                    RawPayloadJson = JsonSerializer.Serialize(payload)
+                });
+                await _db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+                return new WebhookProcessingResult(true, false, "PreservedAsUnmatched", null, 0);
+            }
+
+            var order = await LoadOrderFullAsync(matched.OrderId, ct);
+            var paymentTx = new PaymentTransaction
+            {
+                OrderId = order.Id,
+                ProviderName = _paymentProvider.ProviderName,
+                ProviderTransactionId = payload.Id,
+                PaymentReference = matched.PaymentReference,
+                AmountVnd = payload.TransferAmount,
+                Status = PaymentTransactionStatus.Verified,
+                IsSimulated = _paymentProvider.IsSimulated,
+                RawPayloadJson = JsonSerializer.Serialize(payload)
+            };
+            _db.PaymentTransactions.Add(paymentTx);
+
+            var remainingOnObligation = Math.Max(0, matched.AmountVnd - matched.PaidAmountVnd);
+            var alloc = Math.Min(payload.TransferAmount, remainingOnObligation);
+
+            _db.PaymentAllocations.Add(new PaymentAllocation
+            {
+                PaymentTransactionId = paymentTx.Id,
+                PaymentObligationId = matched.Id,
+                AllocatedAmountVnd = alloc
+            });
+
+            matched.PaidAmountVnd += alloc;
+            matched.Status = matched.PaidAmountVnd >= matched.AmountVnd ? ObligationStatus.Paid : ObligationStatus.PartiallyPaid;
+            order.PaidAmountVnd += payload.TransferAmount;
+
+            if (order.Status == OrderStatus.PendingPayment && matched.Status == ObligationStatus.Paid)
+            {
+                order.Status = OrderStatus.Confirmed;
+                var reservations = await _db.StockReservations.Where(r => r.OrderId == order.Id && !r.IsCommitted && !r.IsReleased).ToListAsync(ct);
+                foreach (var r in reservations)
+                {
+                    r.IsCommitted = true;
+                    if (!r.IsBackorderAllocation)
                     {
-                        variant.ReservedQty = Math.Max(0, variant.ReservedQty - r.Quantity);
-                        variant.OnHandQty = Math.Max(0, variant.OnHandQty - r.Quantity);
+                        var variant = await _db.ProductVariants.FindAsync(new object[] { r.VariantId }, ct);
+                        if (variant is not null)
+                        {
+                            variant.ReservedQty = Math.Max(0, variant.ReservedQty - r.Quantity);
+                            variant.OnHandQty = Math.Max(0, variant.OnHandQty - r.Quantity);
+                        }
                     }
                 }
             }
+            order.UpdatedAtUtc = DateTimeOffset.UtcNow;
+
+            await _db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+
+            await _hub.Clients.Group($"user:{order.CustomerId}").SendAsync("OrderStatusChanged", new { order.Id, order.OrderNumber, order.Status }, ct);
+            return new WebhookProcessingResult(true, false, matched.Status.ToString(), order.Id, alloc);
         }
-        order.UpdatedAtUtc = DateTimeOffset.UtcNow;
-
-        await _db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
-
-        await _hub.Clients.Group($"user:{order.CustomerId}").SendAsync("OrderStatusChanged", new { order.Id, order.OrderNumber, order.Status }, ct);
-        return new WebhookProcessingResult(true, false, matched.Status.ToString(), order.Id, alloc);
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException pgEx && pgEx.SqlState == "23505")
+        {
+            return new WebhookProcessingResult(true, DuplicateIgnored: true, "DuplicateIgnored", null, 0);
+        }
     }
 
     // --- Q04 Custom Shipping Adjustment (Requires Customer Approval) ---
@@ -572,6 +583,14 @@ public sealed class CheckoutPaymentShippingService
         if (order.Obligations.Any(o => o.Type == ObligationType.ShippingAdjustment && o.Status == ObligationStatus.AwaitingCustomerApproval))
         {
             throw new DomainException("PENDING_SHIPPING_APPROVAL", "Cannot dispatch shipment while a Q04 custom shipping adjustment awaits customer approval.");
+        }
+        if (order.Status is OrderStatus.PendingPayment or OrderStatus.Cancelled)
+        {
+            throw new DomainException("ORDER_NOT_READY_FOR_DISPATCH", $"Cannot dispatch shipment while order status is {order.Status}.");
+        }
+        if (shipment.Status is ShipmentStatus.Dispatched or ShipmentStatus.Delivered)
+        {
+            throw new DomainException("SHIPMENT_ALREADY_DISPATCHED", "Shipment has already been dispatched.");
         }
 
         if (req.CarrierMode == CarrierMode.ManualAlternate && !settings.ManualAlternateCarrierEnabled)
@@ -663,6 +682,10 @@ public sealed class CheckoutPaymentShippingService
         if (shipment.CodExpectedVnd <= 0)
         {
             throw new DomainException("NO_COD_EXPECTED", "This shipment does not have a COD balance.");
+        }
+        if (shipment.CodStatus != CodStatus.PendingCollection)
+        {
+            throw new DomainException("COD_ALREADY_COLLECTED", $"COD collection cannot be recorded in status {shipment.CodStatus}.");
         }
 
         _db.CodCollections.Add(new CodCollection
