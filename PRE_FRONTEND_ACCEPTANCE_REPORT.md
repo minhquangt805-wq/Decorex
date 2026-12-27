@@ -84,6 +84,22 @@
 
 ---
 
-## 8. Final Verdict
+## 8. Empty Store Operational Acceptance Test (`v0.2.2-empty-store-verified`)
 
-**`READY FOR UI`** — The backend (`v0.2.1-pre-frontend-accepted`) passes all 16 automated real-PostgreSQL acceptance suites (including concurrency, security, state-transition, mocked live-provider contract, restart recovery, and `NFR-03` performance), passes a real PostgreSQL backup/restore drill, has **0 build warnings** and **0 NuGet CVEs**, and generates clean TypeScript types from `openapi/openapi.v1.json`. A Frontend AI agent can begin building the Next.js/React/TypeScript application immediately.
+Executed `EmptyStoreOperationalTests.EmptyStore_Full9StepOperationalWorkflow_And_MediaSeparation_PassEndToEnd` against a **completely empty PostgreSQL database (`decorex_empty_test`, `DevSeed:Enabled=false`)** with ONLY `CoreBootstrapSeeder` (Roles, Vietnam reference localities, and initial `BootstrapOwner`) — **zero** sample products, categories, occasions, packing profiles, commercial settings, or transactions:
+
+1. Confirmed fresh bootstrap exposes **0 sample products, 0 categories, 0 occasions** (guaranteeing dev sample data never appears in fresh production installs).
+2. Owner invited Seller (`POST /api/v1/owner/sellers/invite`) → Seller accepted invitation (`POST /api/v1/auth/accept-seller-invitation`).
+3. Seller created Category, Occasion, PackingProfile, uploaded a **PublicCatalog** PNG image (`POST /api/v1/media`), and saved a **Draft** product (`IsPublished=false`).
+4. Verified Guest can download `PublicCatalog` media (`200 OK`), Draft product is hidden from Guest (`404`), and `POST /api/v1/catalog/products/{id}/publish` before store setup is blocked (`409 PREREQUISITE_MISSING`).
+5. Seller configured Store Settings (`PUT /api/v1/store/settings`) & verified providers (`POST /api/v1/store/verify-providers`) → Seller published product (`200 OK`) & onboarding checklist reached `Completed=true`.
+6. Customer registered, verified `PublicCatalog` upload denied (`403`), uploaded `PrivateCustomRequest` media (Guest `401`, Owner `403`, owning Customer & Seller `200`), discovered published product, added Vietnam address, placed order, and settled via simulated SePay webhook.
+7. Seller updated item preparation status, dispatched via simulated GHN, adjusted stock/price, edited product, hid product (`404` for Guest), republished (`200`), and discontinued (`404` for Guest, cannot republish `400`, cannot add to cart) while existing order snapshots (`390,000 VND`, original title) remained 100% uncorrupted.
+
+- **Full Regression Suite After Fixes:** **Passed: 17 / 17 · Failed: 0 · Skipped: 0 · 0 Warnings · 0 NuGet CVEs**.
+
+---
+
+## 9. Final Verdict
+
+**`READY FOR UI`** — The backend (`v0.2.2-empty-store-verified`) passes all 17 automated real-PostgreSQL acceptance suites (including the full 9-step Empty Store Operational test, concurrency, security, state-transition, mocked live-provider contract, restart recovery, and `NFR-03` performance), passes a real PostgreSQL backup/restore drill, has **0 build warnings** and **0 NuGet CVEs**, and generates clean TypeScript types from `openapi/openapi.v1.json`. A Frontend AI agent can begin building the Next.js/React/TypeScript application immediately.

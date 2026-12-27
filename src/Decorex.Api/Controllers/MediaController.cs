@@ -27,8 +27,7 @@ public sealed record MediaAssetDto(
 /// </summary>
 [ApiController]
 [Route("api/v1/media")]
-[Authorize]
-[Tags("15. Private Media Gateway (ADR-06)")]
+[Tags("15. Public & Private Media Gateway (ADR-06)")]
 public sealed class MediaController : ControllerBase
 {
     private const long MaxUploadBytes = 5 * 1024 * 1024; // 5 MB
@@ -47,6 +46,7 @@ public sealed class MediaController : ControllerBase
     }
 
     [HttpPost]
+    [Authorize]
     [RequestSizeLimit(MaxUploadBytes)]
     [ProducesResponseType(typeof(MediaAssetDto), StatusCodes.Status201Created)]
     public async Task<ActionResult<MediaAssetDto>> Upload(
@@ -55,6 +55,10 @@ public sealed class MediaController : ControllerBase
         [FromForm] Guid? relatedEntityId = null,
         CancellationToken ct = default)
     {
+        if (scope == MediaAccessScope.PublicCatalog && !User.IsInRole(AppRoles.Seller))
+        {
+            throw new UnauthorizedAccessException("Only Seller may upload public catalog product images.");
+        }
         if (file is null || file.Length == 0)
         {
             throw new DomainException("EMPTY_FILE", "Uploaded file is empty.");
@@ -109,16 +113,21 @@ public sealed class MediaController : ControllerBase
     }
 
     [HttpGet("{mediaId:guid}")]
+    [AllowAnonymous]
     public async Task<IActionResult> Download(Guid mediaId, CancellationToken ct)
     {
         var asset = await _db.PrivateMediaAssets.FirstOrDefaultAsync(m => m.Id == mediaId, ct)
             ?? throw new KeyNotFoundException("Media asset not found.");
 
-        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
-        var isSeller = User.IsInRole(AppRoles.Seller);
-
         if (asset.Scope is MediaAccessScope.PrivateCustomRequest or MediaAccessScope.PrivateAfterSales or MediaAccessScope.PrivateShipmentProof)
         {
+            if (User.Identity?.IsAuthenticated != true)
+            {
+                return Unauthorized();
+            }
+
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
+            var isSeller = User.IsInRole(AppRoles.Seller);
             var isOwnerOfFile = asset.OwnerUserId == userId;
             var isRelatedCustomer = false;
             if (!isOwnerOfFile && !isSeller && asset.RelatedEntityId.HasValue)

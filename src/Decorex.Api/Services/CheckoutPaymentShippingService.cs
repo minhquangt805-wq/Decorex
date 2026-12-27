@@ -55,6 +55,11 @@ public sealed class CheckoutPaymentShippingService
         var variant = await _db.ProductVariants.Include(v => v.Product).FirstOrDefaultAsync(v => v.Id == req.VariantId && v.IsActive, ct)
             ?? throw new KeyNotFoundException("Product variant not found.");
 
+        if (!variant.Product.IsPublished || variant.Product.IsDiscontinued)
+        {
+            throw new DomainException("PRODUCT_NOT_AVAILABLE_FOR_SALE", "Draft, hidden, or discontinued products cannot be added to the cart.");
+        }
+
         if (variant.Product.Kind == ProductKind.CustomTemplate)
         {
             throw new DomainException("CUSTOM_REQUIRES_QUOTE", "Custom design items must go through a Custom Design Request and Quote before checkout.");

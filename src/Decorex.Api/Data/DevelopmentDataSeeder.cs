@@ -167,8 +167,8 @@ public static class DevelopmentDataSeeder
                 PrimaryImageUrl = "/media/public/sunflower-bouquet.webp",
                 Variants =
                 {
-                    new ProductVariant { Sku = "SUN-03", NameVi = "Bó 3 bông", NameEn = "3-Stem Bouquet", PriceVnd = 280_000, OnHandQty = 12, AllowBackorder = true, BackorderCapacityLimit = 10, EstimatedLeadTimeDays = 3, PackingProfile = packMedium },
-                    new ProductVariant { Sku = "SUN-05", NameVi = "Bó 5 bông", NameEn = "5-Stem Bouquet", PriceVnd = 420_000, OnHandQty = 6, AllowBackorder = true, BackorderCapacityLimit = 8, EstimatedLeadTimeDays = 4, PackingProfile = packMedium }
+                    new ProductVariant { Sku = "SUN-03", NameVi = "Bó 3 bông", NameEn = "3-Stem Bouquet", PriceVnd = 280_000, OnHandQty = 50, AllowBackorder = true, BackorderCapacityLimit = 10, EstimatedLeadTimeDays = 3, PackingProfile = packMedium },
+                    new ProductVariant { Sku = "SUN-05", NameVi = "Bó 5 bông", NameEn = "5-Stem Bouquet", PriceVnd = 420_000, OnHandQty = 30, AllowBackorder = true, BackorderCapacityLimit = 8, EstimatedLeadTimeDays = 4, PackingProfile = packMedium }
                 }
             };
 
