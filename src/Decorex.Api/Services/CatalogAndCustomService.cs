@@ -54,7 +54,7 @@ public sealed class CatalogAndCustomService
 
         if (!includeUnpublished)
         {
-            q = q.Where(x => x.IsPublished);
+            q = q.Where(x => x.IsPublished && !x.IsDiscontinued);
         }
 
         if (!string.IsNullOrWhiteSpace(categorySlug))
@@ -121,7 +121,7 @@ public sealed class CatalogAndCustomService
             .FirstOrDefaultAsync(x => x.Slug == slug, ct)
             ?? throw new KeyNotFoundException("Product not found.");
 
-        if (!includeUnpublished && !prod.IsPublished)
+        if (!includeUnpublished && (!prod.IsPublished || prod.IsDiscontinued))
         {
             throw new KeyNotFoundException("Product not found.");
         }
@@ -462,7 +462,7 @@ public sealed class CatalogAndCustomService
             new CategoryDto(p.Category.Id, p.Category.Slug, p.Category.NameVi, p.Category.NameEn),
             p.Occasion is null ? null : new OccasionDto(p.Occasion.Id, p.Occasion.Slug, p.Occasion.NameVi, p.Occasion.NameEn, p.Occasion.DisplayOrder),
             p.Kind, p.IsPublished, p.PrimaryImageUrl,
-            p.Variants.Where(v => v.IsActive).Select(ToVariantDto).ToList());
+            p.Variants.Where(v => v.IsActive).OrderBy(v => v.PriceVnd).Select(ToVariantDto).ToList());
 
     private static CustomRequestDetailDto ToCustomDto(CustomDesignRequest r) =>
         new(r.Id, r.CustomerId, r.Title, r.BriefDescription, r.TargetBudgetVnd, r.DesiredDate,

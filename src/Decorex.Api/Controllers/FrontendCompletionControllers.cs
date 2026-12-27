@@ -56,6 +56,21 @@ public sealed class FrontendCompletionController : ControllerBase
     public async Task<ActionResult<ProductDetailDto>> UpdateProduct(Guid productId, [FromBody] UpdateProductRequest req, CancellationToken ct) =>
         Ok(await _svc.UpdateProductAsync(productId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, req, ct));
 
+    [HttpPost("catalog/products/{productId:guid}/publish")]
+    [Authorize(Policy = AppPolicies.SellerOnly)]
+    public async Task<ActionResult<ProductDetailDto>> PublishProduct(Guid productId, CancellationToken ct) =>
+        Ok(await _svc.PublishProductAsync(productId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, ct));
+
+    [HttpPost("catalog/products/{productId:guid}/hide")]
+    [Authorize(Policy = AppPolicies.SellerOnly)]
+    public async Task<ActionResult<ProductDetailDto>> HideProduct(Guid productId, CancellationToken ct) =>
+        Ok(await _svc.HideProductAsync(productId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, ct));
+
+    [HttpPost("catalog/products/{productId:guid}/discontinue")]
+    [Authorize(Policy = AppPolicies.SellerOnly)]
+    public async Task<ActionResult<ProductDetailDto>> DiscontinueProduct(Guid productId, CancellationToken ct) =>
+        Ok(await _svc.DiscontinueProductAsync(productId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, ct));
+
     [HttpPost("catalog/products/{productId:guid}/variants")]
     [Authorize(Policy = AppPolicies.SellerOnly)]
     [ProducesResponseType(typeof(ProductVariantDto), StatusCodes.Status201Created)]

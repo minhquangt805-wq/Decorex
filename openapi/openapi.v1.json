@@ -1587,7 +1587,7 @@
     "/api/v1/media": {
       "post": {
         "tags": [
-          "15. Private Media Gateway (ADR-06)"
+          "15. Public & Private Media Gateway (ADR-06)"
         ],
         "requestBody": {
           "content": {
@@ -1649,7 +1649,7 @@
     "/api/v1/media/{mediaId}": {
       "get": {
         "tags": [
-          "15. Private Media Gateway (ADR-06)"
+          "15. Public & Private Media Gateway (ADR-06)"
         ],
         "parameters": [
           {
@@ -2065,6 +2065,126 @@
             }
           }
         },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductDetailDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductDetailDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductDetailDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/products/{productId}/publish": {
+      "post": {
+        "tags": [
+          "17. Complete Storefront & Seller Workflows (Frontend-Ready)"
+        ],
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductDetailDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductDetailDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductDetailDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/products/{productId}/hide": {
+      "post": {
+        "tags": [
+          "17. Complete Storefront & Seller Workflows (Frontend-Ready)"
+        ],
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductDetailDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductDetailDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductDetailDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/products/{productId}/discontinue": {
+      "post": {
+        "tags": [
+          "17. Complete Storefront & Seller Workflows (Frontend-Ready)"
+        ],
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -8210,7 +8330,7 @@
       "name": "14. CMS, Policies, Analytics, Audit & Read-Only AI"
     },
     {
-      "name": "15. Private Media Gateway (ADR-06)"
+      "name": "15. Public & Private Media Gateway (ADR-06)"
     },
     {
       "name": "16. Seller Operations, Reconciliation & Maintenance"

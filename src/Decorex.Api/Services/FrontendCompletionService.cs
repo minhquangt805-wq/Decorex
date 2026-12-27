@@ -129,6 +129,10 @@ public sealed class FrontendCompletionService
         var prod = await _db.Products.Include(p => p.Category).Include(p => p.Occasion).Include(p => p.Variants)
             .FirstOrDefaultAsync(p => p.Id == productId, ct)
             ?? throw new KeyNotFoundException("Product not found.");
+        if (prod.IsDiscontinued && req.IsPublished)
+        {
+            throw new DomainException("PRODUCT_DISCONTINUED", "Discontinued products cannot be republished.");
+        }
 
         prod.NameVi = req.NameVi.Trim();
         prod.NameEn = req.NameEn.Trim();
@@ -545,6 +549,63 @@ public sealed class FrontendCompletionService
             return new LeaderboardEntryDto(idx + 1, masked, t.Spend, tier);
         }).ToList();
     }
+
+    public async Task<ProductDetailDto> PublishProductAsync(Guid productId, string sellerId, CancellationToken ct)
+    {
+        var prod = await _db.Products.Include(p => p.Category).Include(p => p.Occasion).Include(p => p.Variants)
+            .FirstOrDefaultAsync(p => p.Id == productId, ct)
+            ?? throw new KeyNotFoundException("Product not found.");
+        if (prod.IsDiscontinued)
+            throw new DomainException("PRODUCT_DISCONTINUED", "Discontinued products cannot be published.");
+
+        var settings = await _db.StoreSettings.FirstOrDefaultAsync(ct);
+        var missing = new List<string>();
+        if (settings is null || string.IsNullOrWhiteSpace(settings.StoreNameVi)) missing.Add("StoreProfile");
+        if (settings is null || string.IsNullOrWhiteSpace(settings.PickupWardCode)) missing.Add("StorePickupLocality");
+        if (!prod.Variants.Any(v => v.IsActive && v.PriceVnd > 0)) missing.Add("ActivePricedVariant");
+        if (missing.Count > 0)
+        {
+            throw new PrerequisiteMissingException(
+                "Product cannot be published until store profile, pickup locality, and at least one priced active variant exist.",
+                missing,
+                "/seller/settings");
+        }
+
+        prod.IsPublished = true;
+        await _db.SaveChangesAsync(ct);
+        return ToProductDetailDto(prod);
+    }
+
+    public async Task<ProductDetailDto> HideProductAsync(Guid productId, string sellerId, CancellationToken ct)
+    {
+        var prod = await _db.Products.Include(p => p.Category).Include(p => p.Occasion).Include(p => p.Variants)
+            .FirstOrDefaultAsync(p => p.Id == productId, ct)
+            ?? throw new KeyNotFoundException("Product not found.");
+        prod.IsPublished = false;
+        await _db.SaveChangesAsync(ct);
+        return ToProductDetailDto(prod);
+    }
+
+    public async Task<ProductDetailDto> DiscontinueProductAsync(Guid productId, string sellerId, CancellationToken ct)
+    {
+        var prod = await _db.Products.Include(p => p.Category).Include(p => p.Occasion).Include(p => p.Variants)
+            .FirstOrDefaultAsync(p => p.Id == productId, ct)
+            ?? throw new KeyNotFoundException("Product not found.");
+        prod.IsDiscontinued = true;
+        prod.IsPublished = false;
+        foreach (var v in prod.Variants) v.IsActive = false;
+        await _db.SaveChangesAsync(ct);
+        return ToProductDetailDto(prod);
+    }
+
+    private static ProductDetailDto ToProductDetailDto(Product prod) =>
+        new(prod.Id, prod.Slug, prod.NameVi, prod.NameEn, prod.DescriptionVi, prod.DescriptionEn,
+            new CategoryDto(prod.Category.Id, prod.Category.Slug, prod.Category.NameVi, prod.Category.NameEn),
+            prod.Occasion is null ? null : new OccasionDto(prod.Occasion.Id, prod.Occasion.Slug, prod.Occasion.NameVi, prod.Occasion.NameEn, prod.Occasion.DisplayOrder),
+            prod.Kind, prod.IsPublished, prod.PrimaryImageUrl,
+            prod.Variants.Where(v => v.IsActive).Select(v => new ProductVariantDto(v.Id, v.Sku, v.NameVi, v.NameEn, v.PriceVnd,
+                Math.Max(0, v.OnHandQty - v.ReservedQty), v.AllowBackorder, Math.Max(0, v.BackorderCapacityLimit - v.BackorderUsedQty),
+                v.EstimatedLeadTimeDays, v.ComputeAvailability())).ToList());
 
     public async Task EmitNotificationAsync(
         string recipientUserId, string category, string titleVi, string titleEn, string bodyVi, string bodyEn, string? actionUrl, CancellationToken ct)

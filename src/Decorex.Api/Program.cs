@@ -283,7 +283,13 @@ app.MapHealthChecks("/health/ready", new HealthCheckOptions
     Predicate = check => check.Tags.Contains("ready")
 });
 
-// Apply migrations & reproducible dev seed data in Development only
+// Always-safe bootstrap (migrations, roles, Vietnam reference localities, initial Owner if configured)
+if (app.Configuration.GetValue("Bootstrap:AutoMigrate", true))
+{
+    await CoreBootstrapSeeder.InitializeAsync(app.Services, app.Configuration);
+}
+
+// Reproducible dev sample data ONLY in non-Production when DevSeed:Enabled=true
 if (!app.Environment.IsProduction() && app.Configuration.GetValue("DevSeed:Enabled", true))
 {
     await DevelopmentDataSeeder.SeedAsync(app.Services, app.Environment, app.Configuration);

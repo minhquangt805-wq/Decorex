@@ -46,6 +46,7 @@ public class Product
     public Occasion? Occasion { get; set; }
     public ProductKind Kind { get; set; } = ProductKind.Stocked;
     public bool IsPublished { get; set; } = true;
+    public bool IsDiscontinued { get; set; }
     public string? PrimaryImageUrl { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public List<ProductVariant> Variants { get; set; } = new();
