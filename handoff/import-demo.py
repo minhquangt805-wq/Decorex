@@ -84,11 +84,13 @@ for i,x in enumerate(products,1):
   c=x['cover']
   if not entry.get('mediaId'):
    assert not actual['isPublished'] and not actual['images'];r=upload(c,pid);entry.update(mediaId=r['id'],downloadUrl=r['downloadUrl']);checkpoint()
-  assert sha(req(entry['downloadUrl'],raw=True)[0])==c['sha256']
+  # Staged catalog media is Seller-only until the product is published and the gallery is attached.
+  assert sha(req(entry['downloadUrl'],token=token,raw=True)[0])==c['sha256']
   if not actual['images']:
    req('/api/v1/catalog/products/'+pid+'/gallery','PUT',{'images':[{'mediaId':entry['mediaId'],'imageUrl':entry['downloadUrl'],'altTextVi':x['nameVi'],'altTextEn':x['nameEn'],'displayOrder':0,'isCover':True}]},token)
   if not actual['isPublished']:req('/api/v1/catalog/products/'+pid+'/publish','POST',{},token)
-  public=req(route);assert public['isPublished'] and public['primaryImageUrl']==entry['downloadUrl'];published+=1
+  public=req(route);assert public['isPublished'] and public['primaryImageUrl']==entry['downloadUrl']
+  assert sha(req(entry['downloadUrl'],raw=True)[0])==c['sha256'];published+=1
  else:assert not actual['isPublished']
  if i%25==0 or i==len(products):print(f'Verified {i}/{len(products)} products',flush=True)
 assert req('/api/v1/catalog/products?pageSize=1',token=token)['totalCount']==len(products)
