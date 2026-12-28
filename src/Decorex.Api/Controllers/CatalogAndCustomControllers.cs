@@ -61,6 +61,7 @@ public sealed class CatalogController : ControllerBase
         [FromQuery] long? minPriceVnd,
         [FromQuery] long? maxPriceVnd,
         [FromQuery] string? availability,
+        [FromQuery] string? showroomStock,
         [FromQuery] string? sortBy,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
@@ -69,7 +70,7 @@ public sealed class CatalogController : ControllerBase
         var includeUnpublished = User.IsInRole(AppRoles.Seller) || User.IsInRole(AppRoles.Owner);
         return Ok(await _service.SearchProductsAsync(
             search, category, occasion, sortBy, includeUnpublished, page, pageSize, ct,
-            occasions, recipients, colors, sizes, minPriceVnd, maxPriceVnd, availability));
+            occasions, recipients, colors, sizes, minPriceVnd, maxPriceVnd, availability, showroomStock));
     }
 
     [HttpGet("products/{slug}")]

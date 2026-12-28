@@ -205,3 +205,14 @@ Use the current exported OpenAPI snapshot (172 paths, 214 schemas). All paths be
 Registration still has its own `/auth/register`, `/auth/verify-email`, `/auth/resend-verification` routes; the register DTO has one password and the UI compares confirmation locally. Login with enabled authenticator MFA first returns `MFA_REQUIRED` (401) only after correct credentials, then submit the same login request with `totpCode` or `recoveryCode`; never send or display it as an email code. Legacy `/auth/forgot-password` and `/auth/reset-password` remain available for clients using the opaque Identity-token flow, not the numeric-code UI.
 
 Local mail is simulated. Live SMTP credentials, provider delivery and production operation remain separate verification gates.
+
+### Showroom physical-stock filter (separate from fulfillment)
+
+For the public showroom/collection, use optional `showroomStock` on `GET /api/v1/catalog/products`:
+
+- `showroomStock=all`: regular catalog products with at least one active variant; excludes `CustomTemplate`.
+- `showroomStock=inStock`: regular products with an active variant having positive available stock (`OnHandQty - ReservedQty - CommittedQty`). This same active variant must match selected color, size, price and any existing `availability` filters.
+- `showroomStock=outOfStock`: regular products with active variants and **no** active variant having positive available physical stock. Includes both `MadeToOrder` and `Unavailable`; selected color/size/price/availability still match a single active variant. An inactive stocked variant cannot make the product physically available.
+- Values are case-insensitive. An unsupported nonempty value returns 400 `INVALID_SHOWROOM_STOCK`. All filters apply on the server before page count/pagination. Omitting `showroomStock` leaves the existing `availability` filter semantics unchanged, including custom templates and per-variant fulfillment statuses.
+
+Use `all` even for an unfiltered showroom (do not omit the parameter). Do not model out-of-stock as `availability=MadeToOrder,Unavailable`: a mixed-variant product could match that legacy filter while retaining its aggregate InStock badge. Physical out-of-stock is not synonymous with unpurchasable: a variant with enabled remaining backorder capacity can still be added to cart or ordered as made-to-order; choose the buy CTA from the selected variant and revalidate capacity at checkout. Custom designs use their separate quote flow. This does not change catalog facets, inventory/checkout semantics or permissions.

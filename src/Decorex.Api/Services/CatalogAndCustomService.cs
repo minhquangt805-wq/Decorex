@@ -72,7 +72,8 @@ public sealed class CatalogAndCustomService
         string? sizesCsv = null,
         long? minPriceVnd = null,
         long? maxPriceVnd = null,
-        string? availabilityCsv = null)
+        string? availabilityCsv = null,
+        string? showroomStock = null)
     {
         var (p, ps) = PaginationHelper.Normalize(page, pageSize);
         var q = _db.Products
@@ -124,13 +125,25 @@ public sealed class CatalogAndCustomService
                 x.Variants.Any(v => v.IsActive && v.Sku.ToLower().Contains(raw)));
         }
 
+        // Showroom physical stock is distinct from fulfillment availability. Omit it for legacy catalog/custom searches.
+        var showroom = showroomStock?.Trim().ToLowerInvariant();
+        if (!string.IsNullOrEmpty(showroom) && showroom is not ("all" or "instock" or "outofstock"))
+            throw new DomainException("INVALID_SHOWROOM_STOCK", "showroomStock must be all, inStock, or outOfStock.", StatusCodes.Status400BadRequest);
+        if (!string.IsNullOrEmpty(showroom))
+        {
+            q = q.Where(x => x.Kind != ProductKind.CustomTemplate && x.Variants.Any(v => v.IsActive));
+            if (showroom == "outofstock")
+                q = q.Where(x => !x.Variants.Any(v => v.IsActive && (v.OnHandQty - v.ReservedQty - v.CommittedQty) > 0));
+        }
+        var showroomInStock = showroom == "instock";
+
         // Same-Variant DB Filter (C03 / G13): ALL supplied variant-level filters (color, size, price, availability)
         // MUST match on the SAME active ProductVariant BEFORE pagination! (OR within group, AND across groups).
         // NO rating filter, NO lead-time filter.
         var colorList = ParseCsvLower(colorsCsv);
         var sizeList = ParseCsvLower(sizesCsv);
         var availList = ParseCsvLower(availabilityCsv);
-        var hasVariantFilter = colorList.Count > 0 || sizeList.Count > 0 || minPriceVnd.HasValue || maxPriceVnd.HasValue || availList.Count > 0;
+        var hasVariantFilter = showroomInStock || colorList.Count > 0 || sizeList.Count > 0 || minPriceVnd.HasValue || maxPriceVnd.HasValue || availList.Count > 0;
         if (hasVariantFilter)
         {
             var wantInStock = availList.Contains("instock");
@@ -141,6 +154,7 @@ public sealed class CatalogAndCustomService
 
             q = q.Where(x => x.Variants.Any(v =>
                 v.IsActive &&
+                (!showroomInStock || (v.OnHandQty - v.ReservedQty - v.CommittedQty) > 0) &&
                 (colorList.Count == 0 || (v.ColorCode != null && colorList.Contains(v.ColorCode.ToLower()))) &&
                 (sizeList.Count == 0 || (v.SizeCode != null && sizeList.Contains(v.SizeCode.ToLower()))) &&
                 (!minPriceVnd.HasValue || v.PriceVnd >= minPriceVnd.Value) &&
