@@ -1,0 +1,8 @@
+# Browser artifacts may contain synthetic credentials and OTP screenshots.
+*-test/
+commerce-design-test/
+*.log
+.DS_Store
+__pycache__/
+*.pyc
+handoff-ui-test/

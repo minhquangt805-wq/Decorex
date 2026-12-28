@@ -1,48 +1,10 @@
-# Decorex — Core-only backend handover
+# Decorex — Noël local test handoff
 
-**Stack:** ASP.NET Core Web API (.NET 10) · PostgreSQL 16 · Entity Framework Core 10 · ASP.NET Core Identity · SignalR · xUnit · Modular Monolith  
-**Future Frontend:** Next.js + React + TypeScript (visual UI intentionally deferred; **no Blazor**)  
-**Status:** Core-only handover for frontend development, not production activation. Independent business audit and provider-hosted smoke verification covered Gmail SMTP delivery, Cloudflare Workers Free model inference, SePay sandbox webhooks, and GHN staging quote, create and readback. Latest Debug and Release: 123/123 test methods each; no real money, dispatch or customer data. See [provider evidence and remaining activation gates](docs/LIVE_PROVIDER_VERIFICATION.md), [adversarial acceptance gate](docs/CORE_ADVERSARIAL_GATE.md) and [independent acceptance boundaries](docs/DOT_ACCEPTANCE_STATUS.md). No visual UI, runtime data or real credentials included.
+**This branch contains the approved Noël interface and verified ASP.NET Core backend.** It is a local, synthetic software demonstration with checkout paused, not a production release.
 
----
+**Start here: [Reproducible local setup, synthetic demo accounts and test instructions](handoff/README.md).** The repository is public; private merchant catalog data, actual photos, real credentials and runtime state are not included.
 
-## Quick Start (Clean Clone)
-
-```bash
-# 1. Clone repository
-git clone --branch feat/core-verified-handover https://github.com/minhquangt805-wq/Decorex.git
-cd Decorex
-
-# 2. Start PostgreSQL 16 locally
-docker compose up -d
-
-# 3. Copy configuration template (optional overrides via env or dotnet user-secrets)
-cp .env.example .env
-
-# 4. Run the Web API (auto-applies EF Core migrations & reproducible Development seed data)
-dotnet run --project src/Decorex.Api
-```
-
-- **Swagger / OpenAPI UI:** `http://localhost:5188/swagger` (or the URL printed on startup)
-- **OpenAPI JSON Snapshot:** `openapi/openapi.v1.json`
-- **Health Checks:** `/health/live`, `/health/ready`
-- **Frontend Integration Guide:** `docs/FRONTEND_INTEGRATION.md`
-
-### Running Migrations & Automated Tests
-
-```bash
-# Apply EF Core migrations manually
-dotnet ef database update --project src/Decorex.Api
-
-# Run all xUnit + PostgreSQL integration & E2E tests
-# (Override DECOREX_TEST_CONNECTION if your PostgreSQL runs on a custom port)
-DECOREX_TEST_CONNECTION="Host=127.0.0.1;Port=5432;Database=decorex_test;Username=postgres;Password=postgres_dev_only" \
-dotnet test Decorex.slnx
-```
-
-> **Production Safety:** `ProductionSafetyGuard` blocks startup if `ASPNETCORE_ENVIRONMENT=Production` is combined with `LocalSimulation` adapters, `DevSeed:Enabled=true`, or a weak `Jwt:SigningKey`.
-
----
+Core Release baseline: 129/129 tests. Backend: .NET 10 + PostgreSQL 16; current frontend: approved integrated HTML/CSS/JavaScript preview. No live email, money or shipping.
 
 ## Specification & Governance Reading Order
 

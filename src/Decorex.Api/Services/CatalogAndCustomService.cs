@@ -168,8 +168,10 @@ public sealed class CatalogAndCustomService
 
         q = sortBy?.ToLowerInvariant() switch
         {
-            "price_asc" => q.OrderBy(x => x.Variants.Where(v => v.IsActive).Min(v => (long?)v.PriceVnd) ?? long.MaxValue),
-            "price_desc" => q.OrderByDescending(x => x.Variants.Where(v => v.IsActive).Max(v => (long?)v.PriceVnd) ?? 0),
+            // Both directions sort by the same displayed ProductSummaryDto.MinPriceVnd, not the highest option.
+            // Equal displayed prices have a stable tie-breaker before pagination; inactive variants are excluded.
+            "price_asc" => q.OrderBy(x => x.Variants.Where(v => v.IsActive).Min(v => (long?)v.PriceVnd) ?? 0).ThenBy(x => x.Id),
+            "price_desc" => q.OrderByDescending(x => x.Variants.Where(v => v.IsActive).Min(v => (long?)v.PriceVnd) ?? 0).ThenBy(x => x.Id),
             "oldest" => q.OrderBy(x => x.CreatedAtUtc),
             _ => q.OrderByDescending(x => x.CreatedAtUtc)
         };

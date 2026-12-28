@@ -83,3 +83,9 @@ pnpm-debug.log*
 Thumbs.db
 *.tmp
 *.temp
+
+# Isolated local handoff runtime (never commit)
+/handoff/.runtime/
+
+/handoff/__pycache__/
+*.pyc

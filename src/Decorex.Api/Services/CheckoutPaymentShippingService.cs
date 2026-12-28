@@ -34,80 +34,74 @@ public sealed class CheckoutPaymentShippingService
     }
 
     // --- Cart ---
+    // Same PostgreSQL commerce lock used by PlaceOrder: cart updates must not race selected-line checkout
+    // or concurrent first-cart creation. A cart remains a non-reserving list while the store is paused.
+    private async Task<Cart> LoadOrCreateCartAsync(string customerId, CancellationToken ct)
+    {
+        var cart = await _db.Carts.Include(c => c.Items).ThenInclude(i => i.Variant)
+            .ThenInclude(v => v.Product).FirstOrDefaultAsync(c => c.CustomerId == customerId, ct);
+        if (cart is not null) return cart;
+        cart = new Cart { CustomerId = customerId };
+        _db.Carts.Add(cart);
+        await _db.SaveChangesAsync(ct);
+        return cart;
+    }
+
     public async Task<CartDto> GetCartAsync(string customerId, CancellationToken ct)
     {
-        var cart = await _db.Carts
-            .Include(c => c.Items)
-            .ThenInclude(i => i.Variant)
-            .ThenInclude(v => v.Product)
-            .FirstOrDefaultAsync(c => c.CustomerId == customerId, ct);
-
-        if (cart is null)
-        {
-            cart = new Cart { CustomerId = customerId };
-            _db.Carts.Add(cart);
-            await _db.SaveChangesAsync(ct);
-        }
-
-        return ToCartDto(cart);
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        var cart = await LoadOrCreateCartAsync(customerId, ct);
+        var result = ToCartDto(cart);
+        await tx.CommitAsync(ct);
+        return result;
     }
 
     public async Task<CartDto> AddCartItemAsync(string customerId, AddCartItemRequest req, CancellationToken ct)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        CartRules.ValidateLineQuantity(req.Quantity);
         var variant = await _db.ProductVariants.Include(v => v.Product).FirstOrDefaultAsync(v => v.Id == req.VariantId && v.IsActive, ct)
             ?? throw new KeyNotFoundException("Product variant not found.");
 
         if (!variant.Product.IsPublished || variant.Product.IsDiscontinued)
-        {
             throw new DomainException("PRODUCT_NOT_AVAILABLE_FOR_SALE", "Draft, hidden, or discontinued products cannot be added to the cart.");
-        }
-
         if (variant.Product.Kind == ProductKind.CustomTemplate)
-        {
             throw new DomainException("CUSTOM_REQUIRES_QUOTE", "Custom design items must go through a Custom Design Request and Quote before checkout.");
-        }
-
-        var availability = variant.ComputeAvailability();
-        if (availability == ProductAvailabilityStatus.Unavailable)
-        {
+        if (variant.ComputeAvailability() == ProductAvailabilityStatus.Unavailable)
             throw new DomainException("OUT_OF_STOCK", $"Variant {variant.Sku} is currently unavailable.");
-        }
 
-        var cart = await _db.Carts.Include(c => c.Items).FirstOrDefaultAsync(c => c.CustomerId == customerId, ct);
-        if (cart is null)
-        {
-            cart = new Cart { CustomerId = customerId };
-            _db.Carts.Add(cart);
-        }
-
+        var cart = await LoadOrCreateCartAsync(customerId, ct);
         var existing = cart.Items.FirstOrDefault(i => i.VariantId == variant.Id);
+        var quantity = CartRules.ValidateLineQuantity((long)(existing?.Quantity ?? 0) + req.Quantity);
         if (existing is null)
-        {
-            _db.CartItems.Add(new CartItem { CartId = cart.Id, VariantId = variant.Id, Quantity = req.Quantity });
-        }
+            _db.CartItems.Add(new CartItem { CartId = cart.Id, VariantId = variant.Id, Variant = variant, Quantity = quantity });
         else
-        {
-            existing.Quantity += req.Quantity;
-        }
+            existing.Quantity = quantity;
         cart.UpdatedAtUtc = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(ct);
-
-        return await GetCartAsync(customerId, ct);
+        var result = ToCartDto(cart);
+        await tx.CommitAsync(ct);
+        return result;
     }
 
     public async Task<CartDto> RemoveCartItemAsync(string customerId, Guid itemId, CancellationToken ct)
     {
-        var cart = await _db.Carts.Include(c => c.Items).FirstOrDefaultAsync(c => c.CustomerId == customerId, ct);
-        if (cart is not null)
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        var cart = await LoadOrCreateCartAsync(customerId, ct);
+        var item = cart.Items.FirstOrDefault(i => i.Id == itemId);
+        if (item is not null)
         {
-            var item = cart.Items.FirstOrDefault(i => i.Id == itemId);
-            if (item is not null)
-            {
-                _db.CartItems.Remove(item);
-                await _db.SaveChangesAsync(ct);
-            }
+            cart.Items.Remove(item);
+            _db.CartItems.Remove(item);
+            cart.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            await _db.SaveChangesAsync(ct);
         }
-        return await GetCartAsync(customerId, ct);
+        var result = ToCartDto(cart);
+        await tx.CommitAsync(ct);
+        return result;
     }
 
     // --- Checkout Preview, Best-Combo Voucher Suggestion & Place Order ---
@@ -3007,7 +3001,8 @@ public sealed class CheckoutPaymentShippingService
     {
         var items = cart.Items.Select(i => new CartItemDto(
             i.Id, i.VariantId, i.Variant.Sku, i.Variant.Product.NameVi, i.Variant.Product.NameEn,
-            i.Quantity, i.Variant.PriceVnd, i.Variant.PriceVnd * i.Quantity, i.Variant.ComputeAvailability())).ToList();
+            i.Quantity, i.Variant.PriceVnd, i.Variant.PriceVnd * i.Quantity,
+            CartRules.IsVisibleCatalogVariant(i.Variant) ? i.Variant.ComputeAvailability() : ProductAvailabilityStatus.Unavailable)).ToList();
         var mixed = items.Select(x => x.AvailabilityStatus).Distinct().Count() > 1;
         return new CartDto(cart.Id, items, items.Sum(x => x.LineSubtotalVnd), mixed);
     }

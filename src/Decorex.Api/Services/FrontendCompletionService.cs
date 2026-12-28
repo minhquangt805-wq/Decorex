@@ -453,19 +453,31 @@ public sealed class FrontendCompletionService
     // --- 6. Cart Quantity Update & Guest Cart Merge (FR-12) ---
     public async Task UpdateCartItemQuantityAsync(string customerId, Guid itemId, int quantity, CancellationToken ct)
     {
-        var cart = await _db.Carts.Include(c => c.Items).FirstOrDefaultAsync(c => c.CustomerId == customerId, ct)
-            ?? throw new KeyNotFoundException("Cart not found.");
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        var cart = await _db.Carts.Include(c => c.Items).ThenInclude(i => i.Variant).ThenInclude(v => v.Product)
+            .FirstOrDefaultAsync(c => c.CustomerId == customerId, ct) ?? throw new KeyNotFoundException("Cart not found.");
         var item = cart.Items.FirstOrDefault(i => i.Id == itemId) ?? throw new KeyNotFoundException("Cart item not found.");
-        if (quantity <= 0)
+        if (quantity == 0)
             _db.CartItems.Remove(item);
         else
+        {
+            CartRules.ValidateLineQuantity(quantity);
+            // Stale cart lines remain removable/reducible, but cannot be increased when no longer sellable.
+            if (quantity > item.Quantity && (!CartRules.IsVisibleCatalogVariant(item.Variant) ||
+                    item.Variant.ComputeAvailability() == ProductAvailabilityStatus.Unavailable))
+                throw new DomainException("PRODUCT_NOT_AVAILABLE_FOR_SALE", "Unavailable items cannot be increased in the cart.");
             item.Quantity = quantity;
+        }
         cart.UpdatedAtUtc = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
     }
 
     public async Task MergeGuestCartAsync(string customerId, MergeCartRequest req, CancellationToken ct)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
         var cart = await _db.Carts.Include(c => c.Items).FirstOrDefaultAsync(c => c.CustomerId == customerId, ct);
         if (cart is null)
         {
@@ -473,21 +485,24 @@ public sealed class FrontendCompletionService
             _db.Carts.Add(cart);
         }
 
-        foreach (var entry in req.Items.GroupBy(x => x.VariantId).Select(g => new { VariantId = g.Key, Quantity = g.Sum(x => x.Quantity) }))
+        foreach (var entry in req.Items.GroupBy(x => x.VariantId).Select(g => new { VariantId = g.Key, Quantity = g.Sum(x => (long)x.Quantity) }))
         {
             var variant = await _db.ProductVariants.Include(v => v.Product)
                 .FirstOrDefaultAsync(v => v.Id == entry.VariantId && v.IsActive, ct);
-            if (variant is null || variant.Product.Kind == ProductKind.CustomTemplate) continue;
-            if (variant.ComputeAvailability() == ProductAvailabilityStatus.Unavailable) continue;
+            // Preserve guest merge behaviour: skip invalid/unavailable lines, including hidden/draft/discontinued products.
+            if (variant is null || !CartRules.IsVisibleCatalogVariant(variant) ||
+                variant.ComputeAvailability() == ProductAvailabilityStatus.Unavailable) continue;
 
             var existing = cart.Items.FirstOrDefault(i => i.VariantId == variant.Id);
+            var quantity = CartRules.ValidateLineQuantity((long)(existing?.Quantity ?? 0) + entry.Quantity);
             if (existing is null)
-                _db.CartItems.Add(new CartItem { CartId = cart.Id, VariantId = variant.Id, Quantity = entry.Quantity });
+                _db.CartItems.Add(new CartItem { CartId = cart.Id, VariantId = variant.Id, Quantity = quantity });
             else
-                existing.Quantity += entry.Quantity;
+                existing.Quantity = quantity;
         }
         cart.UpdatedAtUtc = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
     }
 
     // --- 7. Order Item Preparation (B07), Payment History, After-Sales/Refund Lists & Q06 Delay ---
