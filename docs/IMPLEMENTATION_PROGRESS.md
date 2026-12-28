@@ -35,3 +35,11 @@
 ## 4. Additive Migrations Chain (`001` → `015`)
 
 All 15 additive migrations apply cleanly on both fresh install (`decorex_empty_test`) and upgrade from `003_ProductLifecycle` (`decorex_upgrade_test`) with **0 warnings, 0 errors**.
+
+## Current local follow-up: numeric password recovery OTP
+
+Added a separate three-step password reset flow (request/resend, verify, complete) on the local core handover branch for the Noël UI. Registration verification and TOTP authenticator login remain separate. The older Identity opaque-token recovery routes remain backward compatible.
+
+- Existing purpose-scoped EmailVerificationToken storage: secure random six digits, per-challenge salt and HMAC bound to current security stamp, ten-minute expiry, five failed attempts, sixty-second server resend cooldown and invalidation of previous challenge. The verification grant is protected, account-bound, latest-challenge-bound, five-minute-valid, and backed by the Identity password reset token. Verification consumes the code; a successful reset invalidates the grant and revokes existing sessions (including active hub connections). Legacy reset uses the same per-user security lock.
+- Request or resend is generically acknowledged for unknown, inactive or cooling-down accounts, without reporting account existence or promising that a message was delivered. The rate-limited outbox uses encrypted challenge material, rechecks the current address and eliminates sent challenge payloads. A code is returned as `devOtp` only in Development with the simulated email adapter. No live SMTP or other production provider was called.
+- Local verification: focused Debug suite `PasswordResetOtpTests` **2/2 PASS**, complete Release suite **125/125 PASS**, zero failed or skipped. The tests cover max attempts, expiry, replay, cooldown, prior-grant invalidation, wrong account, encrypted challenge persistence/mail sink and session/token revocation. EF reports no pending model changes (migration 028 remains current). OpenAPI regenerated from a temporary loopback simulation API: **172 paths / 214 schemas**, all four routes present. This does not authorize live production operation.

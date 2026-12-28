@@ -32,6 +32,7 @@ public sealed class IdentityAndStoreService
     private readonly IDataProtector _mfaProtector;
     private readonly IDataProtector _otpDeliveryProtector;
     private readonly IDataProtector _inviteDeliveryProtector;
+    private readonly IDataProtector _passwordResetGrantProtector;
     private readonly ActiveHubConnectionRegistry _hubRegistry;
     private readonly byte[] _otpHmacKey;
     private readonly IConfiguration _configuration;
@@ -57,6 +58,7 @@ public sealed class IdentityAndStoreService
         _mfaProtector = dataProtection.CreateProtector("Decorex.MfaSecret.v1");
         _otpDeliveryProtector = dataProtection.CreateProtector(OtpDeliveryPayload.ProtectorPurpose);
         _inviteDeliveryProtector = dataProtection.CreateProtector(InvitationDeliveryPayload.ProtectorPurpose);
+        _passwordResetGrantProtector = dataProtection.CreateProtector("Decorex.PasswordResetOtpGrant.v1");
         _hubRegistry = hubRegistry;
         var keyMaterial = config["Jwt:SigningKey"];
         if (string.IsNullOrWhiteSpace(keyMaterial)) keyMaterial = "decorex-dev-fallback-hmac-key-only";
@@ -330,6 +332,108 @@ public sealed class IdentityAndStoreService
         await tx.CommitAsync(ct);
 
         return new ResendVerificationResponse(true, next.ExpiresAtUtc, next.LastSentAtUtc.AddSeconds(OtpResendCooldownSeconds), CanExposeSimulatedDevSecret ? rawOtp : null);
+    }
+
+    private const string PasswordResetOtpPurpose = "PasswordReset";
+    private sealed record PasswordResetOtpGrant(Guid ChallengeId, string UserId, string Email, string IdentityToken, DateTimeOffset ExpiresAtUtc);
+    private static DomainException InvalidPasswordResetOtp() => new("INVALID_OTP", "Verification code is invalid or expired.", StatusCodes.Status400BadRequest);
+    private static DomainException InvalidPasswordResetGrant() => new("INVALID_RESET_TOKEN", "Invalid or expired password reset request.", StatusCodes.Status400BadRequest);
+
+    public async Task<RequestPasswordResetOtpResponse> RequestPasswordResetOtpAsync(RequestPasswordResetOtpRequest req, CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        // Identical response shape and public times whether an account exists, is inactive, or is cooling down.
+        var generic = new RequestPasswordResetOtpResponse(true, now.AddMinutes(OtpTtlMinutes), now.AddSeconds(OtpResendCooldownSeconds));
+        var user = await _userManager.FindByEmailAsync(req.Email.Trim());
+        if (user is null || !user.IsActive || string.IsNullOrWhiteSpace(user.Email)) return generic;
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        var securityLock = ComputeAdvisoryLockKey($"security:{user.Id}");
+        await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({securityLock});", ct);
+        await _db.Entry(user).ReloadAsync(ct);
+        if (!user.IsActive || !string.Equals(user.Email, req.Email.Trim(), StringComparison.OrdinalIgnoreCase)) return generic;
+        var latest = await _db.EmailVerificationTokens.Where(t => t.UserId == user.Id && t.Purpose == PasswordResetOtpPurpose)
+            .OrderByDescending(t => t.CreatedAtUtc).ThenByDescending(t => t.Id).FirstOrDefaultAsync(ct);
+        if (latest is not null && latest.LastSentAtUtc.AddSeconds(OtpResendCooldownSeconds) > now) return generic;
+        var pending = await _db.EmailVerificationTokens.Where(t => t.UserId == user.Id && t.Purpose == PasswordResetOtpPurpose && t.ConsumedAtUtc == null).ToListAsync(ct);
+        foreach (var old in pending) old.ConsumedAtUtc = now;
+        var raw = GenerateNumericOtp();
+        // Do not accidentally re-issue the exact numeric value being invalidated.
+        while (latest is not null && string.Equals(latest.CodeHash, ComputeKeyedOtpHmac(raw, $"{latest.CodeSalt}:{user.SecurityStamp}"), StringComparison.Ordinal))
+            raw = GenerateNumericOtp();
+        var salt = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+        var challenge = new EmailVerificationToken { UserId = user.Id, Email = user.Email!, Purpose = PasswordResetOtpPurpose,
+            CodeSalt = salt, CodeHash = ComputeKeyedOtpHmac(raw, $"{salt}:{user.SecurityStamp}"), ExpiresAtUtc = generic.OtpExpiresAtUtc, LastSentAtUtc = now, CreatedAtUtc = now };
+        _db.EmailVerificationTokens.Add(challenge);
+        StageOtpDelivery(challenge, raw);
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return generic with { DevOtp = CanExposeSimulatedDevSecret ? raw : null };
+    }
+
+    public async Task<VerifyPasswordResetOtpResponse> VerifyPasswordResetOtpAsync(VerifyPasswordResetOtpRequest req, CancellationToken ct)
+    {
+        var user = await _userManager.FindByEmailAsync(req.Email.Trim());
+        if (user is null || !user.IsActive) throw InvalidPasswordResetOtp();
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        var securityLock = ComputeAdvisoryLockKey($"security:{user.Id}");
+        await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({securityLock});", ct);
+        await _db.Entry(user).ReloadAsync(ct);
+        if (!user.IsActive || !string.Equals(user.Email, req.Email.Trim(), StringComparison.OrdinalIgnoreCase)) throw InvalidPasswordResetOtp();
+        var now = DateTimeOffset.UtcNow;
+        var challenge = await _db.EmailVerificationTokens.Where(t => t.UserId == user.Id && t.Purpose == PasswordResetOtpPurpose)
+            .OrderByDescending(t => t.CreatedAtUtc).ThenByDescending(t => t.Id).FirstOrDefaultAsync(ct);
+        if (challenge is null || challenge.ConsumedAtUtc.HasValue || challenge.ExpiresAtUtc <= now ||
+            challenge.AttemptCount >= challenge.MaxAttempts || !string.Equals(challenge.Email, user.Email, StringComparison.OrdinalIgnoreCase))
+            throw InvalidPasswordResetOtp();
+        var supplied = ComputeKeyedOtpHmac(req.Code, $"{challenge.CodeSalt}:{user.SecurityStamp}");
+        if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(challenge.CodeHash), Encoding.ASCII.GetBytes(supplied)))
+        {
+            challenge.AttemptCount++;
+            await _db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            throw InvalidPasswordResetOtp();
+        }
+        // OTP is consumed before issuing a separate, short-lived, account-bound reset grant.
+        challenge.ConsumedAtUtc = now;
+        var expires = now.AddMinutes(5);
+        var identityToken = await _userManager.GeneratePasswordResetTokenAsync(user);
+        var grant = _passwordResetGrantProtector.Protect(JsonSerializer.Serialize(new PasswordResetOtpGrant(
+            challenge.Id, user.Id, user.Email!, identityToken, expires)));
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return new VerifyPasswordResetOtpResponse(grant, expires);
+    }
+
+    public async Task CompletePasswordResetOtpAsync(CompletePasswordResetOtpRequest req, CancellationToken ct)
+    {
+        PasswordResetOtpGrant? grant;
+        try { grant = JsonSerializer.Deserialize<PasswordResetOtpGrant>(_passwordResetGrantProtector.Unprotect(req.ResetToken)); }
+        catch (Exception ex) when (ex is CryptographicException or JsonException or FormatException) { throw InvalidPasswordResetGrant(); }
+        var now = DateTimeOffset.UtcNow;
+        if (grant is null || grant.ExpiresAtUtc <= now || !string.Equals(grant.Email, req.Email.Trim(), StringComparison.OrdinalIgnoreCase))
+            throw InvalidPasswordResetGrant();
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        var securityLock = ComputeAdvisoryLockKey($"security:{grant.UserId}");
+        await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({securityLock});", ct);
+        var user = await _userManager.FindByIdAsync(grant.UserId);
+        if (user is null || !user.IsActive || !string.Equals(user.Email, grant.Email, StringComparison.OrdinalIgnoreCase) ||
+            grant.ExpiresAtUtc <= DateTimeOffset.UtcNow) throw InvalidPasswordResetGrant();
+        var latest = await _db.EmailVerificationTokens.Where(t => t.UserId == user.Id && t.Purpose == PasswordResetOtpPurpose)
+            .OrderByDescending(t => t.CreatedAtUtc).ThenByDescending(t => t.Id).FirstOrDefaultAsync(ct);
+        if (latest is null || latest.Id != grant.ChallengeId || !latest.ConsumedAtUtc.HasValue ||
+            !await _userManager.VerifyUserTokenAsync(user, _userManager.Options.Tokens.PasswordResetTokenProvider, "ResetPassword", grant.IdentityToken))
+            throw InvalidPasswordResetGrant();
+        var result = await _userManager.ResetPasswordAsync(user, grant.IdentityToken, req.NewPassword);
+        if (!result.Succeeded)
+            throw new DomainException("PASSWORD_RESET_FAILED", string.Join("; ", result.Errors.Select(e => e.Description)), StatusCodes.Status400BadRequest);
+        var active = await _db.UserSessions.Where(s => s.UserId == user.Id && !s.IsRevoked).ToListAsync(ct);
+        foreach (var session in active) { session.IsRevoked = true; session.RevokedAtUtc = DateTimeOffset.UtcNow; }
+        await RecordAuditAsync(user.Id, "Authenticated", "User", user.Id, "PasswordResetOtpCompleted", new { ChallengeId = latest.Id }, ct);
+        await CommerceNotifications.ToAccountAsync(_db, user.Id, null, "N02", $"password-reset:{latest.Id:N}",
+            "AccountSecurity", user.Id, "/account/security", "Mật khẩu tài khoản đã được đặt lại", "Account password reset", CommerceNotifications.EmailMode.Essential, ct);
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        _hubRegistry.AbortUser(user.Id);
     }
 
     public async Task<AuthResponse> LoginAsync(LoginRequest req, CancellationToken ct)
@@ -1447,7 +1551,8 @@ public sealed class IdentityAndStoreService
         _db.OutboxMessages.Add(new OutboxMessage
         {
             EventType = "EmailVerificationOtp", RecipientUserId = token.UserId, RecipientEmail = token.Email,
-            Subject = token.Purpose == "EmailChange" ? "Decorex email change verification" : "Verify your Decorex account",
+            Subject = token.Purpose switch { "EmailChange" => "Decorex email change verification",
+                PasswordResetOtpPurpose => "Decorex password reset verification", _ => "Verify your Decorex account" },
             DedupeKey = $"otp:{token.Id:N}", PayloadJson = JsonSerializer.Serialize(new OtpDeliveryPayload(token.Id, _otpDeliveryProtector.Protect(rawOtp)))
         });
     }

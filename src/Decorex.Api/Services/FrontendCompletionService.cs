@@ -79,6 +79,12 @@ public sealed class FrontendCompletionService
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
         var user = await _userManager.FindByEmailAsync(req.Email.Trim())
             ?? throw new DomainException("INVALID_RESET_TOKEN", "Invalid password reset request.");
+        // Same security lock as the numeric OTP flow: a legacy token cannot race an OTP-completed password reset.
+        var lockKey = BitConverter.ToInt64(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"security:{user.Id}")), 0);
+        await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({lockKey});", ct);
+        await _db.Entry(user).ReloadAsync(ct);
+        if (!user.IsActive || !string.Equals(user.Email, req.Email.Trim(), StringComparison.OrdinalIgnoreCase))
+            throw new DomainException("INVALID_RESET_TOKEN", "Invalid password reset request.", StatusCodes.Status400BadRequest);
         var result = await _userManager.ResetPasswordAsync(user, req.ResetToken, req.NewPassword);
         if (!result.Succeeded)
         {

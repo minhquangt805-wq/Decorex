@@ -45,6 +45,28 @@ public sealed class AuthController : ControllerBase
     public async Task<ActionResult<ResendVerificationResponse>> ResendVerification([FromBody] ResendVerificationRequest req, CancellationToken ct) =>
         Ok(await _service.ResendVerificationOtpAsync(req, ct));
 
+    [HttpPost("password-reset/request")]
+    [HttpPost("password-reset/resend")]
+    [AllowAnonymous]
+    [EnableRateLimiting("auth-limit")]
+    public async Task<ActionResult<RequestPasswordResetOtpResponse>> RequestPasswordResetOtp([FromBody] RequestPasswordResetOtpRequest req, CancellationToken ct) =>
+        Ok(await _service.RequestPasswordResetOtpAsync(req, ct));
+
+    [HttpPost("password-reset/verify")]
+    [AllowAnonymous]
+    [EnableRateLimiting("auth-limit")]
+    public async Task<ActionResult<VerifyPasswordResetOtpResponse>> VerifyPasswordResetOtp([FromBody] VerifyPasswordResetOtpRequest req, CancellationToken ct) =>
+        Ok(await _service.VerifyPasswordResetOtpAsync(req, ct));
+
+    [HttpPost("password-reset/complete")]
+    [AllowAnonymous]
+    [EnableRateLimiting("auth-limit")]
+    public async Task<IActionResult> CompletePasswordResetOtp([FromBody] CompletePasswordResetOtpRequest req, CancellationToken ct)
+    {
+        await _service.CompletePasswordResetOtpAsync(req, ct);
+        return NoContent();
+    }
+
     [HttpPost("login")]
     [AllowAnonymous]
     [EnableRateLimiting("auth-limit")]

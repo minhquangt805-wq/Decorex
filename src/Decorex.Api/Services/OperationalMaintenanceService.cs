@@ -869,7 +869,8 @@ public sealed class OperationalMaintenanceService
                 var challenge = otpPayload is null || otpPayload.TokenId == Guid.Empty || string.IsNullOrWhiteSpace(otpPayload.ProtectedCode) ? null :
                     await _db.EmailVerificationTokens.AsNoTracking().SingleOrDefaultAsync(t => t.Id == otpPayload.TokenId && t.UserId == item.RecipientUserId &&
                         t.ConsumedAtUtc == null && t.ExpiresAtUtc > now && t.AttemptCount < t.MaxAttempts, ct);
-                if (challenge is null || !string.Equals(challenge.Email, item.RecipientEmail, StringComparison.OrdinalIgnoreCase))
+                if (challenge is null || !string.Equals(challenge.Email, item.RecipientEmail, StringComparison.OrdinalIgnoreCase) ||
+                    (challenge.Purpose == "PasswordReset" && !await _db.Users.AnyAsync(u => u.Id == challenge.UserId && u.IsActive && u.Email == challenge.Email, ct)))
                 {
                     await _db.OutboxMessages.Where(m => m.Id == item.Id && m.FencingToken == item.FencingToken)
                         .ExecuteUpdateAsync(u => u.SetProperty(m => m.Status, OutboxStatus.Suppressed).SetProperty(m => m.DeadLettered, true)

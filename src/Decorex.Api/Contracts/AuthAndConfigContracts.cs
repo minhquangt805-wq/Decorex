@@ -36,6 +36,14 @@ public sealed record ResendVerificationResponse(
     DateTimeOffset? NextResendAtUtc,
     string? DevVerificationOtp);
 
+public sealed record RequestPasswordResetOtpRequest([Required, EmailAddress] string Email);
+public sealed record RequestPasswordResetOtpResponse(bool Sent, DateTimeOffset OtpExpiresAtUtc, DateTimeOffset NextResendAtUtc, string? DevOtp = null);
+public sealed record VerifyPasswordResetOtpRequest([Required, EmailAddress] string Email,
+    [Required, RegularExpression("^[0-9]{6}$")] string Code);
+public sealed record VerifyPasswordResetOtpResponse(string ResetToken, DateTimeOffset ExpiresAtUtc);
+public sealed record CompletePasswordResetOtpRequest([Required, EmailAddress] string Email, [Required, MaxLength(8192)] string ResetToken,
+    [Required, MinLength(8)] string NewPassword);
+
 public sealed record LoginRequest(
     [Required, EmailAddress] string Email,
     [Required] string Password,
