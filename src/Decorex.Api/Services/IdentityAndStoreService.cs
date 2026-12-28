@@ -1049,7 +1049,7 @@ public sealed class IdentityAndStoreService
         var sellers = await _userManager.GetUsersInRoleAsync(AppRoles.Seller);
         return sellers
             .OrderByDescending(s => s.CreatedAtUtc)
-            .Select(s => new SellerAccountSummaryDto(s.Id, s.Email ?? "", s.FullName, s.IsActive, s.OnboardingCompleted, s.CreatedAtUtc))
+            .Select(s => new SellerAccountSummaryDto(s.Id, s.Email ?? "", s.FullName, s.IsActive, s.OnboardingCompleted, s.CreatedAtUtc, s.CanManageProviderIntegrations))
             .ToList();
     }
 
@@ -1188,13 +1188,19 @@ public sealed class IdentityAndStoreService
             throw new DomainException("SELLER_CREATE_FAILED", string.Join("; ", created.Errors.Select(e => e.Description)));
         }
 
-        await _userManager.AddToRoleAsync(seller, AppRoles.Seller);
+        var granted = await _userManager.AddToRoleAsync(seller, AppRoles.Seller);
+        if (!granted.Succeeded)
+        {
+            await tx.RollbackAsync(ct);
+            throw new DomainException("SELLER_CREATE_FAILED", "Could not assign the Seller role.");
+        }
         await RecordAuditAsync(seller.Id, AppRoles.Seller, "SellerInvitation", inv.Id.ToString(), "AcceptInvitation", new { inv.Email }, ct);
         await _db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
 
         var roles = await _userManager.GetRolesAsync(seller);
-        var session = await CreateUserSessionAsync(seller.Id, "Jwt", "WebClient", ct);
+        var session = await CreateUserSessionAsync(seller.Id, req.IssueCookie ? "Cookie+Jwt" : "Jwt", "WebClient", ct);
+        if (req.IssueCookie) await SignInWithSessionClaimsAsync(seller, session.Id);
         var (token, expiresAt) = _jwt.CreateToken(seller, roles, session.Id);
         return new AuthResponse(token, expiresAt, ToProfile(seller, roles));
     }
@@ -1245,9 +1251,19 @@ public sealed class IdentityAndStoreService
 
     public async Task<StoreSettingsDto> UpdateStoreSettingsAsync(string sellerId, UpdateStoreSettingsRequest req, CancellationToken ct)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        if (string.IsNullOrWhiteSpace(req.PickupProvinceCode) != string.IsNullOrWhiteSpace(req.PickupWardCode))
+            throw new DomainException("INVALID_LOCALITY", "Select both province and ward, or leave both unset.");
+        if (!string.IsNullOrWhiteSpace(req.ContactEmail) && !new System.ComponentModel.DataAnnotations.EmailAddressAttribute().IsValid(req.ContactEmail))
+            throw new DomainException("INVALID_CONTACT_EMAIL", "Public contact email is invalid.");
+        foreach (var raw in new[] { req.FacebookUrl, req.InstagramUrl, req.TikTokUrl, req.ZaloUrl })
+            if (!string.IsNullOrWhiteSpace(raw) && (!Uri.TryCreate(raw, UriKind.Absolute, out var link) || link.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(link.UserInfo)))
+                throw new DomainException("INVALID_SOCIAL_URL", "Public social links must be HTTPS URLs.");
+        var requireOfficial = _env.IsProduction();
         if (!string.IsNullOrWhiteSpace(req.PickupProvinceCode) && !string.IsNullOrWhiteSpace(req.PickupWardCode))
         {
-            var validWard = await _db.LocalityWards.AnyAsync(w => w.Code == req.PickupWardCode && w.ProvinceCode == req.PickupProvinceCode && w.IsActive, ct);
+            var validWard = await _db.LocalityWards.AnyAsync(w => w.Code == req.PickupWardCode && w.ProvinceCode == req.PickupProvinceCode && w.IsActive && w.Province.IsActive && (!requireOfficial || (w.IsOfficial && w.Province.IsOfficial)), ct);
             if (!validWard)
             {
                 throw new DomainException("INVALID_LOCALITY", "Pickup ward does not belong to the selected province.");
@@ -1260,6 +1276,11 @@ public sealed class IdentityAndStoreService
             s = new StoreSettings { Id = 1 };
             _db.StoreSettings.Add(s);
         }
+
+        if (req.ExpectedSettingsVersion.HasValue && req.ExpectedSettingsVersion.Value != s.SettingsVersion)
+            throw new DomainException("STORE_SETTINGS_CHANGED", "The store settings changed. Reload before updating.", StatusCodes.Status409Conflict);
+        if (requireOfficial && !req.IsStorePaused && (string.Equals(_configuration["Providers:ShippingMode"], "Disabled", StringComparison.OrdinalIgnoreCase) || !s.PaymentProviderVerified || !s.ShippingProviderVerified))
+            throw new PrerequisiteMissingException("Cannot open purchases before payment and shipping are verified.", new[] { "VerifiedPaymentProvider", "VerifiedShippingProvider" }, "/seller/settings");
 
         s.StoreNameVi = req.StoreNameVi.Trim();
         s.StoreNameEn = req.StoreNameEn.Trim();
@@ -1306,6 +1327,7 @@ public sealed class IdentityAndStoreService
         await RecordAuditAsync(sellerId, AppRoles.Seller, "StoreSettings", "1", "UpdateStoreSettings",
             new { s.CodEnabled, s.IsStorePaused, s.SettingsVersion }, ct);
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return ToStoreSettingsDto(s);
     }
 
@@ -1418,15 +1440,20 @@ public sealed class IdentityAndStoreService
 
     public async Task<CustomerAddressDto> AddCustomerAddressAsync(string customerId, UpsertCustomerAddressRequest req, CancellationToken ct)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        var addressLock = $"customer-address:{customerId}";
+        await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({addressLock}, 0));", ct);
+        var requireOfficial = _env.IsProduction();
         var ward = await _db.LocalityWards
             .Include(w => w.Province)
-            .FirstOrDefaultAsync(w => w.Code == req.WardCode && w.ProvinceCode == req.ProvinceCode && w.IsActive, ct);
+            .FirstOrDefaultAsync(w => w.Code == req.WardCode && w.ProvinceCode == req.ProvinceCode && w.IsActive && w.Province.IsActive && (!requireOfficial || (w.IsOfficial && w.Province.IsOfficial)), ct);
         if (ward is null)
         {
             throw new DomainException("INVALID_LOCALITY", "Selected ward does not exist under the selected province (two-tier Vietnam locality required).");
         }
 
-        if (req.IsDefault)
+        var makeDefault = req.IsDefault || !await _db.CustomerAddresses.AnyAsync(a => a.CustomerId == customerId && a.IsDefault, ct);
+        if (makeDefault)
         {
             var existingDefaults = await _db.CustomerAddresses.Where(a => a.CustomerId == customerId && a.IsDefault).ToListAsync(ct);
             foreach (var d in existingDefaults) d.IsDefault = false;
@@ -1440,10 +1467,11 @@ public sealed class IdentityAndStoreService
             ProvinceCode = req.ProvinceCode,
             WardCode = req.WardCode,
             StreetLine = req.StreetLine.Trim(),
-            IsDefault = req.IsDefault || !await _db.CustomerAddresses.AnyAsync(a => a.CustomerId == customerId, ct)
+            IsDefault = makeDefault
         };
         _db.CustomerAddresses.Add(address);
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
 
         return new CustomerAddressDto(
             address.Id,
@@ -1459,6 +1487,9 @@ public sealed class IdentityAndStoreService
 
     public async Task DeleteCustomerAddressAsync(string customerId, Guid addressId, CancellationToken ct)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        var addressLock = $"customer-address:{customerId}";
+        await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({addressLock}, 0));", ct);
         var addr = await _db.CustomerAddresses.FirstOrDefaultAsync(a => a.Id == addressId, ct)
             ?? throw new KeyNotFoundException("Address not found.");
         if (addr.CustomerId != customerId)
@@ -1468,20 +1499,20 @@ public sealed class IdentityAndStoreService
 
         var wasDefault = addr.IsDefault;
         _db.CustomerAddresses.Remove(addr);
-        await _db.SaveChangesAsync(ct);
 
-        if (wasDefault)
+        if (wasDefault || !await _db.CustomerAddresses.AnyAsync(a => a.CustomerId == customerId && a.Id != addressId && a.IsDefault, ct))
         {
             var fallback = await _db.CustomerAddresses
-                .Where(a => a.CustomerId == customerId)
+                .Where(a => a.CustomerId == customerId && a.Id != addressId)
                 .OrderByDescending(a => a.CreatedAtUtc)
                 .FirstOrDefaultAsync(ct);
             if (fallback is not null)
             {
                 fallback.IsDefault = true;
-                await _db.SaveChangesAsync(ct);
             }
         }
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
     }
 
     private string? UnprotectMfaSecret(string? protectedSecret)

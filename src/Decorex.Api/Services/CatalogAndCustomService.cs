@@ -179,39 +179,91 @@ public sealed class CatalogAndCustomService
         var total = await q.CountAsync(ct);
         var rows = await q.Skip((p - 1) * ps).Take(ps).ToListAsync(ct);
 
-        var items = rows.Select(prod =>
-        {
-            var activeVariants = prod.Variants.Where(v => v.IsActive).ToList();
-            var minPrice = activeVariants.Count > 0 ? activeVariants.Min(v => v.PriceVnd) : 0;
-            var bestStatus = prod.Kind == ProductKind.CustomTemplate
-                ? ProductAvailabilityStatus.CustomDesign
-                : activeVariants.Any(v => v.ComputeAvailability() == ProductAvailabilityStatus.InStock)
-                    ? ProductAvailabilityStatus.InStock
-                    : activeVariants.Any(v => v.ComputeAvailability() == ProductAvailabilityStatus.MadeToOrder)
-                        ? ProductAvailabilityStatus.MadeToOrder
-                        : ProductAvailabilityStatus.Unavailable;
-
-            var occSlugs = prod.ProductOccasions.Select(po => po.Occasion.Slug).Distinct().ToList();
-            if (prod.Occasion is not null && !occSlugs.Contains(prod.Occasion.Slug)) occSlugs.Insert(0, prod.Occasion.Slug);
-            var recSlugs = prod.ProductRecipients.Select(pr => pr.RecipientGroup.Slug).Distinct().ToList();
-
-            return new ProductSummaryDto(
-                prod.Id,
-                prod.Slug,
-                prod.NameVi,
-                prod.NameEn,
-                prod.Category.Slug,
-                prod.Occasion?.Slug ?? occSlugs.FirstOrDefault(),
-                prod.Kind,
-                prod.IsPublished,
-                prod.PrimaryImageUrl,
-                minPrice,
-                bestStatus,
-                occSlugs,
-                recSlugs);
-        }).ToList();
-
+        var items = rows.Select(ToPublicProductSummary).ToList();
         return PaginationHelper.Create(items, p, ps, total);
+    }
+
+    /// <summary>
+    /// Lifetime retained units from delivered/completed ordinary order lines. Count across variants;
+    /// deduct confirmed/financially settled returns and returned exchange units. Replacement dispatch
+    /// is not an independent sale. No rankings for zero sales, unpublished/discontinued products,
+    /// custom templates, or products without active variants. Stable GUID tie-breaker.
+    /// </summary>
+    public async Task<IReadOnlyList<BestSellerDto>> GetBestSellersAsync(CancellationToken ct)
+    {
+        var sales =
+            from item in _db.OrderItems.AsNoTracking()
+            join order in _db.Orders.AsNoTracking() on item.OrderId equals order.Id
+            join variant in _db.ProductVariants.AsNoTracking() on item.VariantId equals (Guid?)variant.Id
+            join product in _db.Products.AsNoTracking() on variant.ProductId equals product.Id
+            where (order.Status == OrderStatus.Delivered || order.Status == OrderStatus.Completed)
+                && !item.IsCustom && item.Quantity > 0
+                && product.IsPublished && !product.IsDiscontinued && product.Kind != ProductKind.CustomTemplate
+                && product.Variants.Any(v => v.IsActive)
+                // Real store does not run simulation adapters; also reject simulated paid sales defensively.
+                && !_db.PaymentTransactions.Any(t => t.OrderId == order.Id && t.IsSimulated && t.Status == PaymentTransactionStatus.Verified)
+                && !(from obligation in _db.PaymentObligations
+                     join allocation in _db.PaymentAllocations on obligation.Id equals allocation.PaymentObligationId
+                     join payment in _db.PaymentTransactions on allocation.PaymentTransactionId equals payment.Id
+                     where obligation.OrderId == order.Id && payment.IsSimulated && payment.Status == PaymentTransactionStatus.Verified
+                     select allocation.Id).Any()
+            let returned = _db.AfterSalesCases.Where(c => c.OrderId == order.Id && c.OrderItemId == item.Id
+                && (c.Type == AfterSalesType.Return || c.Type == AfterSalesType.Exchange)
+                && c.AffectedQty > 0 && c.Status != AfterSalesStatus.Rejected
+                && (c.StockRestored || (c.ReturnReceivedAtUtc.HasValue && c.InspectionPassed)
+                    || (c.Type == AfterSalesType.Return && _db.RefundRecords.Any(r => r.AfterSalesCaseId == c.Id
+                         && (r.Status == RefundStatus.Executed || r.Status == RefundStatus.Reconciled)))))
+                .Sum(c => (long?)c.AffectedQty) ?? 0L
+            let retained = (long)item.Quantity - returned
+            where retained > 0
+            group retained by product.Id into productSales
+            select new { ProductId = productSales.Key, SoldQuantity = productSales.Sum() };
+
+        var top = await sales.OrderByDescending(x => x.SoldQuantity).ThenBy(x => x.ProductId).Take(3).ToListAsync(ct);
+        if (top.Count == 0) return Array.Empty<BestSellerDto>();
+        var ids = top.Select(x => x.ProductId).ToArray();
+        var products = await _db.Products.AsNoTracking()
+            .Where(p => ids.Contains(p.Id) && p.IsPublished && !p.IsDiscontinued && p.Kind != ProductKind.CustomTemplate && p.Variants.Any(v => v.IsActive))
+            .Include(p => p.Category).Include(p => p.Occasion)
+            .Include(p => p.ProductOccasions).ThenInclude(po => po.Occasion)
+            .Include(p => p.ProductRecipients).ThenInclude(pr => pr.RecipientGroup)
+            .Include(p => p.Variants).ToDictionaryAsync(p => p.Id, ct);
+
+        return top.Where(x => products.ContainsKey(x.ProductId))
+            .Select((x, index) => new BestSellerDto(index + 1, x.SoldQuantity, ToPublicProductSummary(products[x.ProductId])))
+            .ToList();
+    }
+
+    private static ProductSummaryDto ToPublicProductSummary(Product prod)
+    {
+        var activeVariants = prod.Variants.Where(v => v.IsActive).ToList();
+        var minPrice = activeVariants.Count > 0 ? activeVariants.Min(v => v.PriceVnd) : 0;
+        var bestStatus = prod.Kind == ProductKind.CustomTemplate
+            ? ProductAvailabilityStatus.CustomDesign
+            : activeVariants.Any(v => v.ComputeAvailability() == ProductAvailabilityStatus.InStock)
+                ? ProductAvailabilityStatus.InStock
+                : activeVariants.Any(v => v.ComputeAvailability() == ProductAvailabilityStatus.MadeToOrder)
+                    ? ProductAvailabilityStatus.MadeToOrder
+                    : ProductAvailabilityStatus.Unavailable;
+
+        var occSlugs = prod.ProductOccasions.Select(po => po.Occasion.Slug).Distinct().ToList();
+        if (prod.Occasion is not null && !occSlugs.Contains(prod.Occasion.Slug)) occSlugs.Insert(0, prod.Occasion.Slug);
+        var recSlugs = prod.ProductRecipients.Select(pr => pr.RecipientGroup.Slug).Distinct().ToList();
+
+        return new ProductSummaryDto(
+            prod.Id,
+            prod.Slug,
+            prod.NameVi,
+            prod.NameEn,
+            prod.Category.Slug,
+            prod.Occasion?.Slug ?? occSlugs.FirstOrDefault(),
+            prod.Kind,
+            prod.IsPublished,
+            prod.PrimaryImageUrl,
+            minPrice,
+            bestStatus,
+            occSlugs,
+            recSlugs);
     }
 
     public async Task<CatalogFacetsDto> GetCatalogFacetsAsync(CancellationToken ct)
@@ -307,15 +359,28 @@ public sealed class CatalogAndCustomService
 
     public async Task<ProductDetailDto> UpdateProductGalleryAsync(Guid productId, string sellerId, UpdateProductGalleryRequest req, CancellationToken ct)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
         var prod = await _db.Products.Include(p => p.Images).FirstOrDefaultAsync(p => p.Id == productId, ct)
             ?? throw new KeyNotFoundException("Product not found.");
 
+        if (req.Images.Count > 30) throw new DomainException("GALLERY_LIMIT", "Limit the product gallery to 30 images.");
+        if (prod.IsPublished && req.Images.Count == 0) throw new DomainException("PUBLISHED_GALLERY_EMPTY", "Hide the product before removing its last image.", StatusCodes.Status409Conflict);
+        foreach (var img in req.Images.Where(i => i.MediaId.HasValue))
+        {
+            var media = await _db.PrivateMediaAssets.SingleOrDefaultAsync(m => m.Id == img.MediaId!.Value, ct);
+            if (media is null || media.Scope != MediaAccessScope.PublicCatalog ||
+                (media.RelatedEntityId.HasValue && media.RelatedEntityId.Value != productId) ||
+                !string.Equals(img.ImageUrl.Trim(), $"/api/v1/media/{media.Id}", StringComparison.OrdinalIgnoreCase))
+                throw new DomainException("INVALID_GALLERY_MEDIA", "Only verified public catalog media belonging to this product may be used.");
+        }
         _db.ProductImages.RemoveRange(prod.Images);
         var ordered = req.Images.OrderBy(i => i.DisplayOrder).ToList();
         var coverSet = false;
+        var anyCover = ordered.Any(i => i.IsCover);
         foreach (var (img, idx) in ordered.Select((x, i) => (x, i)))
         {
-            var isCover = img.IsCover && !coverSet;
+            var isCover = (img.IsCover || (!anyCover && idx == 0)) && !coverSet;
             if (isCover) coverSet = true;
             _db.ProductImages.Add(new ProductImage
             {
@@ -329,11 +394,9 @@ public sealed class CatalogAndCustomService
             });
         }
         var coverUrl = ordered.FirstOrDefault(x => x.IsCover)?.ImageUrl ?? ordered.FirstOrDefault()?.ImageUrl;
-        if (!string.IsNullOrWhiteSpace(coverUrl))
-        {
-            prod.PrimaryImageUrl = coverUrl.Trim();
-        }
+        prod.PrimaryImageUrl = string.IsNullOrWhiteSpace(coverUrl) ? null : coverUrl.Trim();
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return await GetProductBySlugAsync(prod.Slug, includeUnpublished: true, ct);
     }
 
@@ -434,6 +497,17 @@ public sealed class CatalogAndCustomService
     // --- Seller Catalog & Inventory Management ---
     public async Task<ProductDetailDto> CreateProductAsync(string sellerId, CreateProductRequest req, CancellationToken ct)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        if (req.IsPublished)
+        {
+            var settings = await _db.StoreSettings.FirstOrDefaultAsync(ct);
+            var missing = new List<string>();
+            if (settings is null || string.IsNullOrWhiteSpace(settings.StoreNameVi)) missing.Add("StoreProfile");
+            if (settings is null || string.IsNullOrWhiteSpace(settings.PickupAddressLine) || string.IsNullOrWhiteSpace(settings.PickupProvinceCode) || string.IsNullOrWhiteSpace(settings.PickupWardCode)) missing.Add("StorePickupLocality");
+            if (!req.Variants.Any(v => v.PriceVnd > 0)) missing.Add("ActivePricedVariant");
+            if (missing.Count > 0) throw new PrerequisiteMissingException("Cannot publish until required store setup and active variants are present.", missing, "/seller/settings");
+        }
         if (await _db.Products.AnyAsync(p => p.Slug == req.Slug.Trim(), ct))
         {
             throw new DomainException("DUPLICATE_SLUG", "Product slug already exists.", StatusCodes.Status409Conflict);
@@ -441,6 +515,14 @@ public sealed class CatalogAndCustomService
 
         var category = await _db.Categories.FindAsync(new object[] { req.CategoryId }, ct)
             ?? throw new KeyNotFoundException("Category not found.");
+
+        var skus = req.Variants.Select(v => v.Sku.Trim().ToUpperInvariant()).ToList();
+        if (skus.Distinct().Count() != skus.Count || await _db.ProductVariants.AnyAsync(v=>skus.Contains(v.Sku),ct))
+            throw new DomainException("DUPLICATE_SKU", "Each variant must have a unique SKU.", StatusCodes.Status409Conflict);
+        foreach (var variant in req.Variants) ValidateDepositOverride(variant.DepositModeOverride,variant.DepositPercentOverride,variant.DepositFixedVndOverride,variant.PriceVnd);
+        var packingIds = req.Variants.Where(v=>v.PackingProfileId.HasValue).Select(v=>v.PackingProfileId!.Value).Distinct().ToList();
+        if (await _db.PackingProfiles.CountAsync(x=>packingIds.Contains(x.Id),ct)!=packingIds.Count)
+            throw new DomainException("INVALID_PACKING_PROFILE", "A selected packing profile is not available.");
 
         var validatedOccIds = await ValidateAndResolveOccasionIdsAsync(req.OccasionId, req.OccasionIds, ct);
         var validatedRecIds = await ValidateAndResolveRecipientGroupIdsAsync(req.RecipientGroupIds, ct);
@@ -505,8 +587,75 @@ public sealed class CatalogAndCustomService
             DetailsJson = JsonSerializer.Serialize(new { prod.Slug, VariantCount = prod.Variants.Count })
         });
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
 
         return await GetProductBySlugAsync(prod.Slug, includeUnpublished: true, ct);
+    }
+
+    public static void ValidateDepositOverride(DepositCalculationMode? mode, int? percentage, long? fixedVnd, long priceVnd)
+    {
+        if (mode is null && (percentage.HasValue || fixedVnd.HasValue))
+            throw new DomainException("INVALID_DEPOSIT", "Choose a deposit mode or inherit the store policy.");
+        if (mode == DepositCalculationMode.Percentage && (!percentage.HasValue || fixedVnd.HasValue))
+            throw new DomainException("INVALID_DEPOSIT", "Specify only the deposit percentage.");
+        if (mode == DepositCalculationMode.FixedPerUnit && (!fixedVnd.HasValue || percentage.HasValue || fixedVnd > priceVnd))
+            throw new DomainException("INVALID_DEPOSIT", "Specify only a fixed deposit not above the unit price.");
+        if (mode.HasValue && mode is not (DepositCalculationMode.Percentage or DepositCalculationMode.FixedPerUnit))
+            throw new DomainException("INVALID_DEPOSIT", "Unsupported deposit mode.");
+    }
+
+    private static string VariantFingerprint(ProductVariant v) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            JsonSerializer.Serialize(new { v.Sku, v.NameVi, v.NameEn, v.PriceVnd, v.IsActive, v.AllowBackorder,
+                v.BackorderCapacityLimit, v.EstimatedLeadTimeDays, v.LowStockThreshold, v.PackingProfileId,
+                v.ColorCode, v.ColorNameVi, v.ColorNameEn, v.SizeCode, v.SizeNameVi, v.SizeNameEn,
+                v.DepositModeOverride, v.DepositPercentOverride, v.DepositFixedVndOverride })))).ToLowerInvariant();
+
+    private static VariantManagementDto ToManagedVariant(ProductVariant v) => new(ToVariantDto(v),
+        v.IsActive, v.OnHandQty, v.ReservedQty, v.CommittedQty, v.BackorderUsedQty,
+        v.BackorderCapacityLimit, v.LowStockThreshold, v.PackingProfileId, VariantFingerprint(v));
+
+    public async Task<IReadOnlyList<VariantManagementDto>> ListVariantManagementAsync(Guid productId, CancellationToken ct)
+    {
+        if (!await _db.Products.AnyAsync(p => p.Id == productId, ct)) throw new KeyNotFoundException("Product not found.");
+        var rows = await _db.ProductVariants.Include(v => v.Product).Where(v => v.ProductId == productId)
+            .OrderBy(v => v.Sku).ToListAsync(ct);
+        return rows.Select(ToManagedVariant).ToList();
+    }
+
+    public async Task<VariantManagementDto> UpdateVariantManagementAsync(string sellerId, Guid variantId, UpdateVariantManagementRequest req, CancellationToken ct)
+    {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        var v = await _db.ProductVariants.Include(x => x.Product).SingleOrDefaultAsync(x => x.Id == variantId, ct)
+            ?? throw new KeyNotFoundException("Variant not found.");
+        if (v.Product.IsDiscontinued) throw new DomainException("PRODUCT_DISCONTINUED", "Discontinued product cannot be edited.", StatusCodes.Status409Conflict);
+        if (!string.Equals(req.ExpectedFingerprint, VariantFingerprint(v), StringComparison.Ordinal))
+            throw new DomainException("VARIANT_CHANGED", "Variant changed. Reload before saving.", StatusCodes.Status409Conflict);
+        if (req.BackorderCapacityLimit < v.BackorderUsedQty)
+            throw new DomainException("BACKORDER_CAPACITY_IN_USE", "Capacity cannot be less than already committed backorders.", StatusCodes.Status409Conflict);
+        if (v.IsActive && !req.IsActive && v.Product.IsPublished &&
+            !await _db.ProductVariants.AnyAsync(x => x.ProductId == v.ProductId && x.Id != v.Id && x.IsActive, ct))
+            throw new DomainException("LAST_ACTIVE_VARIANT", "Hide the product before disabling its last active variant.", StatusCodes.Status409Conflict);
+        if (req.PackingProfileId.HasValue && !await _db.PackingProfiles.AnyAsync(x => x.Id == req.PackingProfileId.Value, ct))
+            throw new DomainException("INVALID_PACKING_PROFILE", "Selected packing profile does not exist.");
+        if (v.PackingProfileId != req.PackingProfileId && (v.ReservedQty > 0 || v.CommittedQty > 0 || v.BackorderUsedQty > 0))
+            throw new DomainException("PACKING_PROFILE_IN_USE", "Packing configuration cannot change while this variant has outstanding obligations.", StatusCodes.Status409Conflict);
+        ValidateDepositOverride(req.DepositModeOverride,req.DepositPercentOverride,req.DepositFixedVndOverride,req.PriceVnd);
+        v.NameVi = req.NameVi.Trim(); v.NameEn = req.NameEn.Trim(); v.PriceVnd = req.PriceVnd; v.IsActive = req.IsActive;
+        v.AllowBackorder = req.AllowBackorder; v.BackorderCapacityLimit = req.BackorderCapacityLimit;
+        v.EstimatedLeadTimeDays = req.EstimatedLeadTimeDays; v.LowStockThreshold = req.LowStockThreshold; v.PackingProfileId = req.PackingProfileId;
+        v.ColorCode = req.ColorCode?.Trim().ToLowerInvariant(); v.ColorNameVi = req.ColorNameVi?.Trim(); v.ColorNameEn = req.ColorNameEn?.Trim();
+        v.SizeCode = req.SizeCode?.Trim().ToUpperInvariant(); v.SizeNameVi = req.SizeNameVi?.Trim(); v.SizeNameEn = req.SizeNameEn?.Trim();
+        v.DepositModeOverride = req.DepositModeOverride;
+        v.DepositPercentOverride = req.DepositModeOverride == DepositCalculationMode.Percentage ? req.DepositPercentOverride : null;
+        v.DepositFixedVndOverride = req.DepositModeOverride == DepositCalculationMode.FixedPerUnit ? req.DepositFixedVndOverride : null;
+        _db.AuditEvents.Add(new AuditEvent { ActorUserId = sellerId, ActorRole = AppRoles.Seller, EntityType = "ProductVariant",
+            EntityId = v.Id.ToString(), Action = "UpdateVariantSettings", DetailsJson = JsonSerializer.Serialize(new { v.PriceVnd, v.IsActive, v.BackorderCapacityLimit, v.EstimatedLeadTimeDays, v.PackingProfileId }) });
+        await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return ToManagedVariant(v);
     }
 
     public async Task<ProductVariantDto> AdjustInventoryAsync(string sellerId, Guid variantId, AdjustInventoryRequest req, CancellationToken ct)
@@ -524,8 +673,18 @@ public sealed class CatalogAndCustomService
 
         variant.OnHandQty = newOnHand;
         if (req.AllowBackorder.HasValue) variant.AllowBackorder = req.AllowBackorder.Value;
-        if (req.BackorderCapacityLimit.HasValue) variant.BackorderCapacityLimit = req.BackorderCapacityLimit.Value;
-        if (req.PriceVnd.HasValue) variant.PriceVnd = req.PriceVnd.Value;
+        if (req.BackorderCapacityLimit.HasValue)
+        {
+            if (req.BackorderCapacityLimit.Value < variant.BackorderUsedQty)
+                throw new DomainException("BACKORDER_CAPACITY_IN_USE", "Capacity cannot be less than already committed backorders.", StatusCodes.Status409Conflict);
+            variant.BackorderCapacityLimit = req.BackorderCapacityLimit.Value;
+        }
+        if (req.PriceVnd.HasValue)
+        {
+            if (variant.DepositModeOverride == DepositCalculationMode.FixedPerUnit && variant.DepositFixedVndOverride > req.PriceVnd.Value)
+                throw new DomainException("INVALID_DEPOSIT", "Update the fixed deposit together with the reduced price.", StatusCodes.Status409Conflict);
+            variant.PriceVnd = req.PriceVnd.Value;
+        }
 
 
         // Append-only Stock Movement Ledger (C43 / G14)
@@ -573,6 +732,12 @@ public sealed class CatalogAndCustomService
     {
         var variant = await _db.ProductVariants.Include(v => v.Product).FirstOrDefaultAsync(v => v.Id == req.VariantId && v.IsActive, ct)
             ?? throw new KeyNotFoundException("Variant not found.");
+        if (!CartRules.IsVisibleCatalogVariant(variant))
+            throw new DomainException("PRODUCT_NOT_AVAILABLE_FOR_SALE", "Only publicly sellable catalog variants accept quantity requests.");
+        if (string.IsNullOrWhiteSpace(req.CustomerNotes))
+            throw new DomainException("INVALID_REQUEST_NOTES", "Describe the requested quantity and requirements.");
+        if (req.DesiredDate.HasValue && req.DesiredDate.Value < DateOnly.FromDateTime(DateTime.UtcNow.AddHours(7)))
+            throw new DomainException("INVALID_DESIRED_DATE", "Requested delivery date cannot be in the past.");
 
         var entity = new LargeQuantityRequest
         {

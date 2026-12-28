@@ -103,16 +103,22 @@ public sealed class FrontendCompletionService
     // --- 2. Update Customer Address (FR-37) ---
     public async Task<CustomerAddressDto> UpdateCustomerAddressAsync(string customerId, Guid addressId, UpsertCustomerAddressRequest req, CancellationToken ct)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        var addressLock = $"customer-address:{customerId}";
+        await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({addressLock}, 0));", ct);
         var addr = await _db.CustomerAddresses.FirstOrDefaultAsync(a => a.Id == addressId, ct)
             ?? throw new KeyNotFoundException("Address not found.");
         if (addr.CustomerId != customerId)
             throw new UnauthorizedAccessException("Cannot modify another customer's address.");
 
+        var requireOfficial = _env.IsProduction();
         var ward = await _db.LocalityWards.Include(w => w.Province)
-            .FirstOrDefaultAsync(w => w.Code == req.WardCode && w.ProvinceCode == req.ProvinceCode && w.IsActive, ct)
+            .FirstOrDefaultAsync(w => w.Code == req.WardCode && w.ProvinceCode == req.ProvinceCode && w.IsActive && w.Province.IsActive && (!requireOfficial || (w.IsOfficial && w.Province.IsOfficial)), ct)
             ?? throw new DomainException("INVALID_LOCALITY", "Selected ward does not exist under the selected province.");
 
-        if (req.IsDefault)
+        var makeDefault = req.IsDefault || addr.IsDefault ||
+            !await _db.CustomerAddresses.AnyAsync(a => a.CustomerId == customerId && a.Id != addressId && a.IsDefault, ct);
+        if (makeDefault)
         {
             var others = await _db.CustomerAddresses.Where(a => a.CustomerId == customerId && a.Id != addressId && a.IsDefault).ToListAsync(ct);
             foreach (var o in others) o.IsDefault = false;
@@ -123,8 +129,9 @@ public sealed class FrontendCompletionService
         addr.ProvinceCode = req.ProvinceCode;
         addr.WardCode = req.WardCode;
         addr.StreetLine = req.StreetLine.Trim();
-        addr.IsDefault = req.IsDefault;
+        addr.IsDefault = makeDefault;
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
 
         return new CustomerAddressDto(addr.Id, addr.RecipientName, addr.PhoneNumber, addr.ProvinceCode,
             ward.Province.NameVi, addr.WardCode, ward.NameVi, addr.StreetLine, addr.IsDefault);
@@ -138,7 +145,7 @@ public sealed class FrontendCompletionService
         await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
         var settings = await _db.StoreSettings.FirstOrDefaultAsync(ct);
         var paymentReady = settings is not null && (_paymentProvider.IsSimulated ? !_env.IsProduction() && settings.PaymentProviderMode == "LocalSimulation" : settings.PaymentProviderMode == "SePay" && settings.PaymentProviderVerified && _configuration.GetValue<bool>("LiveProviders:SePayIntegrationVerified"));
-        var shippingReady = settings is not null && (_shippingProvider.IsSimulated ? !_env.IsProduction() && settings.ShippingProviderMode == "LocalSimulation" : settings.ShippingProviderMode == "Ghn" && settings.ShippingProviderVerified && _configuration.GetValue<bool>("LiveProviders:GhnIntegrationVerified"));
+        var shippingReady = _shippingProvider is not DisabledShippingAdapter && settings is not null && (_shippingProvider.IsSimulated ? !_env.IsProduction() && settings.ShippingProviderMode == "LocalSimulation" : settings.ShippingProviderMode == "Ghn" && settings.ShippingProviderVerified && _configuration.GetValue<bool>("LiveProviders:GhnIntegrationVerified"));
         if (settings is not null && (settings.PaymentProviderVerified != paymentReady || settings.ShippingProviderVerified != shippingReady))
         {
             settings.PaymentProviderVerified = paymentReady;
@@ -161,6 +168,8 @@ public sealed class FrontendCompletionService
     // --- 4. Seller Full Catalog, Category, Occasion & PackingProfile CRUD ---
     public async Task<ProductDetailDto> UpdateProductAsync(Guid productId, string sellerId, UpdateProductRequest req, CancellationToken ct)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
         var prod = await _db.Products
             .Include(p => p.Category)
             .Include(p => p.Occasion)
@@ -175,6 +184,8 @@ public sealed class FrontendCompletionService
             throw new DomainException("PRODUCT_DISCONTINUED", "Discontinued products cannot be republished.");
         }
 
+        if (req.IsPublished && !prod.IsPublished)
+            await EnsurePublicationPrerequisitesAsync(prod.Variants.Any(v => v.IsActive && v.PriceVnd > 0), ct);
         if (!await _db.Categories.AnyAsync(c => c.Id == req.CategoryId, ct))
         {
             throw new DomainException("INVALID_CATEGORY", "Specified category does not exist.", StatusCodes.Status400BadRequest);
@@ -244,6 +255,7 @@ public sealed class FrontendCompletionService
 
 
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
 
         var reloaded = await _db.Products
             .Include(p => p.Category)
@@ -270,8 +282,14 @@ public sealed class FrontendCompletionService
 
     public async Task<ProductVariantDto> AddVariantAsync(Guid productId, CreateProductVariantRequest req, CancellationToken ct)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);",ct);
         var prod = await _db.Products.FirstOrDefaultAsync(p => p.Id == productId, ct)
             ?? throw new KeyNotFoundException("Product not found.");
+        if (prod.IsDiscontinued) throw new DomainException("PRODUCT_DISCONTINUED","Discontinued product cannot receive new variants.");
+        CatalogAndCustomService.ValidateDepositOverride(req.DepositModeOverride,req.DepositPercentOverride,req.DepositFixedVndOverride,req.PriceVnd);
+        if (req.PackingProfileId.HasValue && !await _db.PackingProfiles.AnyAsync(p=>p.Id==req.PackingProfileId.Value, ct))
+            throw new DomainException("INVALID_PACKING_PROFILE","Selected packing profile not found.");
         var sku = req.Sku.Trim().ToUpperInvariant();
         if (await _db.ProductVariants.AnyAsync(v => v.Sku == sku, ct))
             throw new DomainException("DUPLICATE_SKU", $"SKU '{sku}' already exists.", StatusCodes.Status409Conflict);
@@ -300,6 +318,7 @@ public sealed class FrontendCompletionService
         };
         _db.ProductVariants.Add(v);
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         v.Product = prod;
         return new ProductVariantDto(v.Id, v.Sku, v.NameVi, v.NameEn, v.PriceVnd, v.OnHandQty,
             v.AllowBackorder, v.BackorderCapacityLimit, v.EstimatedLeadTimeDays, v.ComputeAvailability());
@@ -416,6 +435,9 @@ public sealed class FrontendCompletionService
     {
         if (role != AppRoles.Seller && role != AppRoles.Customer)
             throw new UnauthorizedAccessException("Only Seller or owning Customer may cancel custom design requests.");
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        // Serialize against accepted-quote conversion, revisions, and order creation.
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
         var entity = await _db.CustomDesignRequests.FirstOrDefaultAsync(r => r.Id == requestId, ct)
             ?? throw new KeyNotFoundException("Custom design request not found.");
         if (role == AppRoles.Customer && entity.CustomerId != userId)
@@ -426,6 +448,7 @@ public sealed class FrontendCompletionService
         entity.Status = CustomRequestStatus.Cancelled;
         entity.UpdatedAtUtc = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
     }
 
     public async Task<int> SendCustomReminderAsync(Guid requestId, string sellerId, CancellationToken ct)
@@ -547,7 +570,7 @@ public sealed class FrontendCompletionService
         }
 
         return await q.OrderByDescending(c => c.CreatedAtUtc)
-            .Select(c => new AfterSalesCaseDto(c.Id, c.OrderId, c.OpenedByUserId, c.Type, c.Status, c.Reason, c.InspectionPassed, c.StockRestored, c.ResolutionNotes, c.CreatedAtUtc, c.OrderItemId, c.AffectedQty))
+            .Select(c => new AfterSalesCaseDto(c.Id, c.OrderId, c.OpenedByUserId, c.Type, c.Status, c.Reason, c.InspectionPassed, c.StockRestored, c.ResolutionNotes, c.CreatedAtUtc, c.OrderItemId, c.AffectedQty, c.ProposedNewDeadline, c.CustomerAcceptedDelay))
             .ToListAsync(ct);
     }
 
@@ -596,7 +619,7 @@ public sealed class FrontendCompletionService
         await _db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return new AfterSalesCaseDto(delayCase.Id, delayCase.OrderId, delayCase.OpenedByUserId, delayCase.Type,
-            delayCase.Status, delayCase.Reason, delayCase.InspectionPassed, delayCase.StockRestored, delayCase.ResolutionNotes, delayCase.CreatedAtUtc);
+            delayCase.Status, delayCase.Reason, delayCase.InspectionPassed, delayCase.StockRestored, delayCase.ResolutionNotes, delayCase.CreatedAtUtc, delayCase.OrderItemId, delayCase.AffectedQty, delayCase.ProposedNewDeadline, delayCase.CustomerAcceptedDelay);
     }
 
     public async Task<AfterSalesCaseDto> RespondDeadlineDelayAsync(Guid caseId, string customerId, RespondDeadlineDelayRequest req, CancellationToken ct)
@@ -654,7 +677,7 @@ public sealed class FrontendCompletionService
         await _db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
 
-        return new AfterSalesCaseDto(c.Id, c.OrderId, c.OpenedByUserId, c.Type, c.Status, c.Reason, c.InspectionPassed, c.StockRestored, c.ResolutionNotes, c.CreatedAtUtc);
+        return new AfterSalesCaseDto(c.Id, c.OrderId, c.OpenedByUserId, c.Type, c.Status, c.Reason, c.InspectionPassed, c.StockRestored, c.ResolutionNotes, c.CreatedAtUtc, c.OrderItemId, c.AffectedQty, c.ProposedNewDeadline, c.CustomerAcceptedDelay);
     }
 
     // --- 8. Review Summary & Moderation + Voucher Edit + Weekly/Monthly Leaderboard ---
@@ -687,7 +710,14 @@ public sealed class FrontendCompletionService
 
     public async Task<VoucherDto> UpdateVoucherAsync(Guid voucherId, UpdateVoucherRequest req, CancellationToken ct)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
         var v = await _db.Vouchers.FindAsync(new object[] { voucherId }, ct) ?? throw new KeyNotFoundException("Voucher not found.");
+        if (req.UsageLimit < v.UsedCount) throw new DomainException("VOUCHER_USAGE_IN_USE","Usage limit cannot be below redeemed vouchers.",StatusCodes.Status409Conflict);
+        if (req.IsActive && (req.ExpiresAtUtc <= v.StartsAtUtc || req.ExpiresAtUtc <= DateTimeOffset.UtcNow))
+            throw new DomainException("INVALID_VOUCHER_TIME","Active voucher expiration must be after its start and in the future.");
+        if (!string.IsNullOrWhiteSpace(req.RequiredTierCode) && !await _db.MembershipTierRules.AnyAsync(t=>t.Code==req.RequiredTierCode,ct))
+            throw new DomainException("INVALID_VOUCHER_TIER","Required membership tier is not configured.");
         v.TitleVi = req.TitleVi.Trim();
         v.TitleEn = req.TitleEn.Trim();
         v.MinOrderSubtotalVnd = req.MinOrderSubtotalVnd;
@@ -696,8 +726,9 @@ public sealed class FrontendCompletionService
         v.IsActive = req.IsActive;
         v.ExpiresAtUtc = req.ExpiresAtUtc;
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return new VoucherDto(v.Id, v.Code, v.TitleVi, v.TitleEn, v.DiscountType, v.DiscountValue, v.MaxDiscountVnd,
-            v.MinOrderSubtotalVnd, v.UsageLimit, v.UsedCount, v.RequiredTierCode, v.IsActive, v.ExpiresAtUtc);
+            v.MinOrderSubtotalVnd, v.UsageLimit, v.UsedCount, v.RequiredTierCode, v.IsActive, v.ExpiresAtUtc,v.Group,v.AllowCustomItems,v.PerCustomerLimit,v.IsPrivate,v.IncompatibleWithGroupsCsv,v.StartsAtUtc,v.AssignedCustomerId);
     }
 
     public async Task<IReadOnlyList<LeaderboardEntryDto>> GetLeaderboardByPeriodAsync(string period, CancellationToken ct)
@@ -718,50 +749,64 @@ public sealed class FrontendCompletionService
 
     public async Task<ProductDetailDto> PublishProductAsync(Guid productId, string sellerId, CancellationToken ct)
     {
-        var prod = await _db.Products.Include(p => p.Category).Include(p => p.Occasion).Include(p => p.Variants)
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        var prod = await _db.Products.Include(p => p.Category).Include(p => p.Occasion).Include(p => p.Variants).Include(p => p.Images)
+            .Include(p => p.ProductOccasions).ThenInclude(po => po.Occasion)
+            .Include(p => p.ProductRecipients).ThenInclude(pr => pr.RecipientGroup)
             .FirstOrDefaultAsync(p => p.Id == productId, ct)
             ?? throw new KeyNotFoundException("Product not found.");
         if (prod.IsDiscontinued)
             throw new DomainException("PRODUCT_DISCONTINUED", "Discontinued products cannot be published.");
 
-        var settings = await _db.StoreSettings.FirstOrDefaultAsync(ct);
-        var missing = new List<string>();
-        if (settings is null || string.IsNullOrWhiteSpace(settings.StoreNameVi)) missing.Add("StoreProfile");
-        if (settings is null || string.IsNullOrWhiteSpace(settings.PickupWardCode)) missing.Add("StorePickupLocality");
-        if (!prod.Variants.Any(v => v.IsActive && v.PriceVnd > 0)) missing.Add("ActivePricedVariant");
-        if (missing.Count > 0)
-        {
-            throw new PrerequisiteMissingException(
-                "Product cannot be published until store profile, pickup locality, and at least one priced active variant exist.",
-                missing,
-                "/seller/settings");
-        }
+        await EnsurePublicationPrerequisitesAsync(prod.Variants.Any(v => v.IsActive && v.PriceVnd > 0), ct);
 
         prod.IsPublished = true;
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return ToProductDetailDto(prod);
     }
 
     public async Task<ProductDetailDto> HideProductAsync(Guid productId, string sellerId, CancellationToken ct)
     {
-        var prod = await _db.Products.Include(p => p.Category).Include(p => p.Occasion).Include(p => p.Variants)
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        var prod = await _db.Products.Include(p => p.Category).Include(p => p.Occasion).Include(p => p.Variants).Include(p => p.Images)
+            .Include(p => p.ProductOccasions).ThenInclude(po => po.Occasion)
+            .Include(p => p.ProductRecipients).ThenInclude(pr => pr.RecipientGroup)
             .FirstOrDefaultAsync(p => p.Id == productId, ct)
             ?? throw new KeyNotFoundException("Product not found.");
         prod.IsPublished = false;
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return ToProductDetailDto(prod);
     }
 
     public async Task<ProductDetailDto> DiscontinueProductAsync(Guid productId, string sellerId, CancellationToken ct)
     {
-        var prod = await _db.Products.Include(p => p.Category).Include(p => p.Occasion).Include(p => p.Variants)
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        var prod = await _db.Products.Include(p => p.Category).Include(p => p.Occasion).Include(p => p.Variants).Include(p => p.Images)
+            .Include(p => p.ProductOccasions).ThenInclude(po => po.Occasion)
+            .Include(p => p.ProductRecipients).ThenInclude(pr => pr.RecipientGroup)
             .FirstOrDefaultAsync(p => p.Id == productId, ct)
             ?? throw new KeyNotFoundException("Product not found.");
         prod.IsDiscontinued = true;
         prod.IsPublished = false;
         foreach (var v in prod.Variants) v.IsActive = false;
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return ToProductDetailDto(prod);
+    }
+
+    private async Task EnsurePublicationPrerequisitesAsync(bool hasActivePricedVariant, CancellationToken ct)
+    {
+        var settings = await _db.StoreSettings.FirstOrDefaultAsync(ct);
+        var missing = new List<string>();
+        if (settings is null || string.IsNullOrWhiteSpace(settings.StoreNameVi)) missing.Add("StoreProfile");
+        if (settings is null || string.IsNullOrWhiteSpace(settings.PickupAddressLine) || string.IsNullOrWhiteSpace(settings.PickupProvinceCode) || string.IsNullOrWhiteSpace(settings.PickupWardCode)) missing.Add("StorePickupLocality");
+        if (!hasActivePricedVariant) missing.Add("ActivePricedVariant");
+        if (missing.Count > 0) throw new PrerequisiteMissingException("Complete store profile, pickup and active priced variant before publication.", missing, "/seller/settings");
     }
 
     private static ProductDetailDto ToProductDetailDto(Product prod) =>
@@ -770,8 +815,12 @@ public sealed class FrontendCompletionService
             prod.Occasion is null ? null : new OccasionDto(prod.Occasion.Id, prod.Occasion.Slug, prod.Occasion.NameVi, prod.Occasion.NameEn, prod.Occasion.DisplayOrder),
             prod.Kind, prod.IsPublished, prod.PrimaryImageUrl,
             prod.Variants.Where(v => v.IsActive).Select(v => new ProductVariantDto(v.Id, v.Sku, v.NameVi, v.NameEn, v.PriceVnd,
-                Math.Max(0, v.OnHandQty - v.ReservedQty), v.AllowBackorder, Math.Max(0, v.BackorderCapacityLimit - v.BackorderUsedQty),
-                v.EstimatedLeadTimeDays, v.ComputeAvailability())).ToList());
+                v.AvailableQty, v.AllowBackorder, Math.Max(0, v.BackorderCapacityLimit - v.BackorderUsedQty), v.EstimatedLeadTimeDays, v.ComputeAvailability(),
+                v.ColorCode, v.ColorNameVi, v.ColorNameEn, v.SizeCode, v.SizeNameVi,v.SizeNameEn,
+                v.DepositModeOverride,v.DepositPercentOverride,v.DepositFixedVndOverride)).ToList(),
+            prod.Images.OrderBy(i=>i.DisplayOrder).Select(i=>new ProductImageDto(i.Id,i.MediaId,i.ImageUrl,i.AltTextVi,i.AltTextEn,i.DisplayOrder,i.IsCover)).ToList(),
+            prod.ProductOccasions.Select(po=>new OccasionDto(po.Occasion.Id,po.Occasion.Slug,po.Occasion.NameVi,po.Occasion.NameEn,po.Occasion.DisplayOrder)).ToList(),
+            prod.ProductRecipients.Select(pr=>new RecipientGroupDto(pr.RecipientGroup.Id,pr.RecipientGroup.Slug,pr.RecipientGroup.NameVi,pr.RecipientGroup.NameEn,pr.RecipientGroup.DisplayOrder)).ToList());
 
     public async Task EmitNotificationAsync(
         string recipientUserId, string category, string titleVi, string titleEn, string bodyVi, string bodyEn, string? actionUrl, CancellationToken ct)

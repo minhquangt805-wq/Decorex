@@ -1,5 +1,5 @@
 import {spawn} from 'node:child_process';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -29,6 +29,27 @@ try{
  await command('Page.navigate',{url:url+'#/products'});
  if(!await check('actual published catalog loads','typeof liveCatalog!=="undefined"&&!liveBusy&&liveCatalog.totalCount>0&&!!document.querySelector("#liveFilter")'))throw Error('API data did not load.');
  const count=await ev('liveCatalog.totalCount');
+ await ev("nav('/')");
+ await check('homepage has bounded, labeled gift window and no empty picks','!liveBusy&&path()==="/"&&document.querySelectorAll(".winter-curated-item").length>0&&document.querySelectorAll(".winter-curated-item").length<=3&&[...document.querySelectorAll(".winter-curated-caption h3")].every(x=>x.textContent.trim())&&!document.querySelector(".winter-feature-picks")');
+ const firstSlug=await ev('document.querySelector(".winter-curated-item").dataset.productSlug');
+ await check('ranking is real or neutral, never fabricated','document.querySelector(".winter-showcase").dataset.ranking==="best-sellers"?winterBestSellers.length>0&&[...document.querySelectorAll(".winter-curated-item")].every((el,i)=>el.dataset.productSlug===winterBestSellers[i].product.slug):!document.querySelector(".winter-curated-number b")');
+ // Exercise the ranked renderer in detached markup only. No catalog/order mutation.
+ await check('three positive rankings render exact unaltered positions and product links',`(()=>{const old=winterBestSellers;try{const picks=fixture.productsPaged.items.filter(p=>p.isPublished===true&&p.kind!=="CustomTemplate").slice(0,3);if(picks.length<3)return false;winterBestSellers=picks.map((product,i)=>({product,rank:i+1,soldQuantity:3-i}));const tpl=document.createElement("template");tpl.innerHTML=winterCollection();return tpl.content.querySelector(".winter-showcase").dataset.ranking==="best-sellers"&&[...tpl.content.querySelectorAll(".winter-curated-number b")].map(x=>x.textContent).join(",")==="1,2,3"&&[...tpl.content.querySelectorAll(".winter-curated-item")].every((x,i)=>x.dataset.productSlug===picks[i].slug)}finally{winterBestSellers=old}})()`);
+ await ev('document.querySelector(".winter-curated-item").click()');
+ await check('homepage gift opens matching real product',`!liveBusy&&path()===${JSON.stringify('/product/'+firstSlug)}&&liveDetails[${JSON.stringify(firstSlug)}]?.slug===${JSON.stringify(firstSlug)}`);
+ await ev("nav('/')");
+ await check('homepage returns without excess blank rows','!liveBusy&&!!document.querySelector(".winter-curated-grid")&&document.querySelector(".winter-curated-grid").getBoundingClientRect().height<1200');
+ await check('homepage product photos load fully without clipping or zoom','[...document.querySelectorAll(".winter-curated-image img")].every(x=>x.complete&&x.naturalWidth>0&&getComputedStyle(x).objectFit==="contain"&&getComputedStyle(x).transform==="none")');
+ if(process.env.DECOREX_PRIVATE_QA_SCREENSHOT){
+  await ev('document.querySelector(".winter-curated-grid").scrollIntoView({block:"center",behavior:"instant"})');await sleep(400);
+  const x=await command('Page.captureScreenshot',{format:'png'});writeFileSync(process.env.DECOREX_PRIVATE_QA_SCREENSHOT,Buffer.from(x.data,'base64'),{mode:0o600});
+ }
+
+
+ await command('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+ await check('mobile curated grid stays inside viewport','[...document.querySelectorAll(".winter-curated-item")].every(x=>{let r=x.getBoundingClientRect();return r.width>0&&r.left>=-1&&r.right<=innerWidth+1})');
+ await command('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+
  const ready=await ev(`(async()=>{let page=1;while(page<100){const r=await api('/catalog/products?page='+page+'&pageSize=100','GET',null,false);const p=r.items.find(x=>x.availabilityStatus==='InStock');if(p)return p;if(page>=r.totalPages)return null;page++}return null})()`);
  if(!ready)throw Error('Synthetic seed needs at least one in-stock published product for cart tests.');
  await ev('nav('+JSON.stringify('/product/'+ready.slug)+')');

@@ -17,7 +17,7 @@ public sealed record CartItemDto(
     int Quantity,
     long UnitPriceVnd,
     long LineSubtotalVnd,
-    ProductAvailabilityStatus AvailabilityStatus);
+    ProductAvailabilityStatus AvailabilityStatus, int MaxAvailableQuantity = 100);
 
 public sealed record CartDto(
     Guid CartId,
@@ -94,6 +94,10 @@ public sealed record PaymentObligationDto(
     string PaymentReference,
     string? QrCodePayload,
     DateTimeOffset? ExpiresAtUtc);
+
+public sealed record PaymentInstructionsDto(
+    Guid OrderId, Guid ObligationId, string ProviderName, bool IsSimulated, string PaymentReference,
+    long AmountDueVnd, string QrCodePayload, DateTimeOffset? ExpiresAtUtc);
 
 public sealed record ReportShipmentExceptionRequest(ShipmentStatus Status, [Required, MaxLength(120)] string EvidenceReference, [Required, MaxLength(500)] string Reason);
 
@@ -208,7 +212,7 @@ public sealed record AfterSalesCaseDto(
     bool InspectionPassed,
     bool StockRestored,
     string? ResolutionNotes,
-    DateTimeOffset CreatedAtUtc, Guid? OrderItemId = null, int AffectedQty = 0);
+    DateTimeOffset CreatedAtUtc, Guid? OrderItemId = null, int AffectedQty = 0, DateOnly? ProposedNewDeadline = null, bool? CustomerAcceptedDelay = null);
 
 public sealed record RefundRecordDto(
     Guid Id,
@@ -240,7 +244,7 @@ public sealed record ReportReviewRequest([Required, MaxLength(500)] string Reaso
 public sealed record ProductReviewDto(
     Guid Id,
     Guid ProductId,
-    Guid OrderId,
+    Guid? OrderId,
     string AuthorDisplayName,
     bool IsAnonymous,
     int Rating,
@@ -248,6 +252,12 @@ public sealed record ProductReviewDto(
     string? SellerReply,
     DateTimeOffset? SellerRepliedAtUtc,
     DateTimeOffset CreatedAtUtc, IReadOnlyList<Guid>? MediaIds = null, string? SupplementComment = null, IReadOnlyList<Guid>? SupplementMediaIds = null);
+
+public sealed record ReviewEligibleOrderDto(Guid OrderId, string OrderNumber, bool HasCustomItems);
+public sealed record ManagedReviewDto(Guid Id, Guid ProductId, Guid OrderId, string ProductNameVi, int Rating, string Comment,
+    string? SupplementComment, bool IsHidden, bool IsMediaHidden, string? ModerationReason, string? AppealNotes,
+    bool AllowPublicCustomPhoto, string? SellerReply, DateTimeOffset CreatedAtUtc, IReadOnlyList<Guid> MediaIds,
+    IReadOnlyList<Guid> SupplementMediaIds);
 
 // --- Membership, Vouchers & Leaderboards ---
 public sealed record CreateVoucherRequest(
@@ -287,7 +297,8 @@ public sealed record VoucherDto(
     bool AllowCustomItems = false,
     int PerCustomerLimit = 1,
     bool IsPrivate = false,
-    string? IncompatibleWithGroupsCsv = null);
+    string? IncompatibleWithGroupsCsv = null,
+    DateTimeOffset? StartsAtUtc = null, string? AssignedCustomerId = null);
 
 public sealed record MembershipSummaryDto(
     string CustomerId,

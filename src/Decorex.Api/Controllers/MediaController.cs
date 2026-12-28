@@ -38,11 +38,13 @@ public sealed class MediaController : ControllerBase
 
     private readonly AppDbContext _db;
     private readonly IWebHostEnvironment _env;
+    private readonly string _mediaRoot;
 
-    public MediaController(AppDbContext db, IWebHostEnvironment env)
+    public MediaController(AppDbContext db, IWebHostEnvironment env, IConfiguration configuration)
     {
         _db = db;
         _env = env;
+        _mediaRoot = configuration["Storage:MediaRoot"] is { Length: > 0 } root ? Path.GetFullPath(root) : Path.Combine(env.ContentRootPath, "private-media");
     }
 
     [HttpPost]
@@ -126,7 +128,7 @@ public sealed class MediaController : ControllerBase
             throw new DomainException("INVALID_FILE_SIGNATURE", "File binary signature does not match the declared media type.");
         }
 
-        var storageRoot = Path.Combine(_env.ContentRootPath, "private-media");
+        var storageRoot = _mediaRoot;
         Directory.CreateDirectory(storageRoot);
 
         // Derive on-disk extension strictly from validated ContentType (never trust client filename extension!)
@@ -166,6 +168,7 @@ public sealed class MediaController : ControllerBase
 
         if (IsPrivateCommerceScope(asset.Scope))
         {
+            Response.Headers.CacheControl = "no-store";
             if (User.Identity?.IsAuthenticated != true)
             {
                 return Unauthorized();
@@ -204,8 +207,19 @@ public sealed class MediaController : ControllerBase
                 throw new UnauthorizedAccessException("You are not authorized to access this private media asset.");
             }
         }
+        else if (asset.Scope == MediaAccessScope.PublicCatalog && asset.RelatedEntityId.HasValue)
+        {
+            // Modern catalog uploads are bound to a product; a draft or deleted gallery reference is not a public asset.
+            var productId = asset.RelatedEntityId.Value;
+            var mediaUrl = $"/api/v1/media/{asset.Id}";
+            var published = await _db.Products.AnyAsync(p=>p.Id==productId && p.IsPublished && !p.IsDiscontinued &&
+                (p.PrimaryImageUrl==mediaUrl || p.Images.Any(i=>i.MediaId==asset.Id || i.ImageUrl==mediaUrl)),ct);
+            Response.Headers.CacheControl = "no-cache";
+            if (!published && !User.IsInRole(AppRoles.Seller)) return NotFound();
+        }
         else if (asset.Scope == MediaAccessScope.PublicReview)
         {
+            Response.Headers.CacheControl = "no-store";
             // Staged, hidden or media-moderated review assets are never public, even with a guessed file ID.
             var mediaIdStr = asset.Id.ToString();
             var review = await _db.ProductReviews.Where(r => (r.MediaIdsJson != null && r.MediaIdsJson.Contains(mediaIdStr)) ||
@@ -219,13 +233,14 @@ public sealed class MediaController : ControllerBase
             }
         }
 
-        var fullPath = Path.Combine(_env.ContentRootPath, "private-media", asset.StorageKey);
+        var fullPath = Path.Combine(_mediaRoot, asset.StorageKey);
         if (!System.IO.File.Exists(fullPath))
         {
             throw new KeyNotFoundException("Media file content is missing from storage.");
         }
 
         var bytes = await System.IO.File.ReadAllBytesAsync(fullPath, ct);
+        Response.Headers.XContentTypeOptions = "nosniff";
         return File(bytes, asset.ContentType, asset.FileName);
     }
 

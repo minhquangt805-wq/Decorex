@@ -320,14 +320,14 @@ function mountHeaderScene(header){
 let dxLoginScene=null;
 function cinematicLogin(target,replay=false){
  if(theme==='christmas'&&assetMap['noel-box-base']&&assetMap['noel-box-lid']&&assetMap['noel-garland']){return christmasGiftLogin(target,replay);}
- if(document.body.classList.contains('no-motion')||matchMedia('(prefers-reduced-motion: reduce)').matches){if(!replay){nav(target);toast('Đăng nhập mô phỏng thành công')}return;}
+ if(document.body.classList.contains('no-motion')||matchMedia('(prefers-reduced-motion: reduce)').matches){if(!replay){nav(target);toast('Đăng nhập thành công')}return;}
  if(dxLoginScene)return;
  const edition={christmas:{outside:'winter-village',inside:'winter-workshop',eyebrow:'THE LITTLE WINTER WORKSHOP',title:'Cửa tiệm đã sáng đèn.',sub:'Chào mừng trở lại. Có một món quà nhỏ đang chờ bạn.',enter:'Mở cửa tiệm'},spring:{outside:'spring-garden',inside:'spring-studio',eyebrow:'BLOOM · A NEW BEGINNING',title:'Mùa xuân chờ bạn.',sub:'Bước qua khung hoa để trở về không gian nhỏ của mình.',enter:'Bước vào khu vườn'},atelier:{outside:'magnolia',inside:'scarf',eyebrow:'THE DECOREX ATELIER',title:'Một góc nhỏ của bạn.',sub:'Quà tặng được làm bằng tay và những điều đáng nhớ.',enter:'Bước vào tiệm'},thread:{outside:'spring-garden',inside:'spring-studio',eyebrow:'THREAD STORIES',title:'Câu chuyện tiếp tục.',sub:'Từng sợi len nối những điều bạn yêu.',enter:'Tiếp tục'},gift:{outside:'spring-gift',inside:'bunny',eyebrow:'GIFT STUDIO',title:'Một niềm vui mới.',sub:'Chào mừng quay trở lại Decorex.',enter:'Mở món quà'}}[theme]||{outside:'magnolia',inside:'gift',eyebrow:'DECOREX',title:'Chào mừng.',sub:'Không gian của riêng bạn.',enter:'Tiếp tục'};
  const el=document.createElement('div');el.className='cinematic-login cinema-'+theme;el.setAttribute('role','dialog');el.setAttribute('aria-modal','true');el.setAttribute('aria-label','Chào mừng vào Decorex');
  el.style.setProperty('--outside','url("'+asset(edition.outside)+'")');el.style.setProperty('--inside','url("'+asset(edition.inside)+'")');
  el.innerHTML=`<div class="cinema-outside"></div><div class="cinema-room"></div><div class="cinema-shade"></div><div class="cinema-grain"></div><div class="cinema-flakes" aria-hidden="true">${Array.from({length:25},(_,i)=>'<i style="--x:'+((i*37+7)%100)+'%;--d:'+(-i*.5)+'s;--t:'+(6+i%6)+'s;--s:'+(2+i%5)+'px"></i>').join('')}</div><header class="cinema-head"><span>DECOREX <small> / MOTION STUDIO</small></span><button class="cinema-skip">Bỏ qua ↗</button></header><div class="cinema-copy"><span>${edition.eyebrow}</span><h1>${edition.title}</h1><p>${edition.sub}</p><button class="cinema-enter">${edition.enter} <b aria-hidden="true">→</b></button></div><div class="cinema-chapter"><span>01</span><i></i><span>02</span></div>`;
  const previous=document.activeElement;document.body.append(el);stage.inert=true;$('.lab').inert=true;document.body.style.overflow='hidden';
- let opening=false,timer;function done(){if(!dxLoginScene)return;clearTimeout(timer);el.remove();stage.inert=false;$('.lab').inert=false;document.body.style.overflow='';dxLoginScene=null;if(!replay){nav(target);toast('Đăng nhập mô phỏng thành công')}else previous?.focus({preventScroll:true});}
+ let opening=false,timer;function done(){if(!dxLoginScene)return;clearTimeout(timer);el.remove();stage.inert=false;$('.lab').inert=false;document.body.style.overflow='';dxLoginScene=null;if(!replay){nav(target);toast('Đăng nhập thành công')}else previous?.focus({preventScroll:true});}
  function enter(){if(opening)return;opening=true;el.classList.add('cinema-opening');clearTimeout(timer);timer=setTimeout(done,1500);}
  dxLoginScene={el,done};el.querySelector('.cinema-enter').addEventListener('click',enter);el.querySelector('.cinema-skip').addEventListener('click',done);el.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();done();}else if(e.key==='Tab'){const buttons=[...el.querySelectorAll('button')],idx=buttons.indexOf(document.activeElement);e.preventDefault();buttons[(idx+(e.shiftKey?-1:1)+2)%2].focus()}});el.querySelector('.cinema-enter').focus({preventScroll:true});
 }
@@ -342,7 +342,11 @@ function headerSnowGround(){
 
 function upgradeSantaScene(scene){
  const sleigh=scene.querySelector('.header-sleigh');
- if(sleigh&&assetMap['deer-extended']&&assetMap['deer-folded']&&assetMap['santa-carriage']){
+ // The connected artwork keeps the real reins fixed between Santa and all three deer.
+ if(sleigh&&assetMap['santa-sleigh']){
+  sleigh.classList.add('connected-sleigh');
+  sleigh.innerHTML='<img src="'+asset('santa-sleigh')+'" alt="" draggable="false">';
+ }else if(sleigh&&assetMap['deer-extended']&&assetMap['deer-folded']&&assetMap['santa-carriage']){
   sleigh.classList.add('has-gallop');
   sleigh.innerHTML='<div class="sleigh-carriage"><img src="'+asset('santa-carriage')+'" alt=""></div><svg class="sleigh-reins" viewBox="0 0 300 55" preserveAspectRatio="none"><path d="M69 24 Q93 34 130 39 Q164 36 197 39 Q231 36 264 39" fill="none" stroke="#bf854f" stroke-linecap="round" stroke-width="1.7"/><path d="M69 25 Q93 35 130 40 Q164 37 197 40 Q231 37 264 40" fill="none" stroke="#973d42" stroke-width=".8" stroke-linecap="round"/></svg>'+[0,1,2].map((i)=>'<div class="galloping-deer deer-'+i+'" style="--run-phase:'+(-i*.15)+'s"><img class="run-extended" src="'+asset('deer-extended')+'" alt=""><img class="run-folded" src="'+asset('deer-folded')+'" alt=""></div>').join('');
  }

@@ -17,8 +17,8 @@
  const route=()=>path().split('?')[0],chapter=()=>chapters[route()]||chapters['/account'];
  const active=()=>theme==='christmas'&&role==='Customer'&&(route()==='/account'||route().startsWith('/account/'));
  const groups=[
- ['I. Những món quà',['/account','/account/orders','/account/custom','/account/wishlist']],
- ['II. Cùng Decorex',['/account/support','/account/membership','/account/notifications','/account/after-sales']],
+ ['I. Những món quà',['/account','/account/orders','/account/custom','/account/wishlist','/account/large-quantity','/account/reviews']],
+ ['II. Cùng Decorex',['/account/support','/account/membership','/account/notifications','/account/vouchers']],
  ['III. Của riêng bạn',['/account/profile','/account/addresses','/account/security']]
  ];
  welcome=function(title,sub){

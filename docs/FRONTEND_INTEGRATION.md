@@ -226,3 +226,8 @@ Use `all` even for an unfiltered showroom (do not omit the parameter). Do not mo
 ### Catalog displayed-price sorting
 
 `sortBy=price_asc` and `sortBy=price_desc` both order by the `ProductSummaryDto.minPriceVnd` displayed by catalog cards: the minimum price among active variants, independent of optional variant matching filters. Inactive variants never affect displayed price; legacy no-active-variant summary uses zero, while showroom filtering excludes such products entirely. Equal price ties are ordered by product ID before pagination. Same-variant filtering semantics and product availability remain unchanged.
+
+
+### Public homepage best sellers
+
+`GET /api/v1/catalog/best-sellers` — anonymous, read-only, no parameters. A JSON array of up to three `{ rank, soldQuantity, product }` entries where `product` is the existing `ProductSummaryDto`. Rankings are lifetime retained delivered units (net of confirmed return/exchange; settled return refunds), aggregated across variants; simulation payments, unfinished orders and hidden/non-catalog products do not qualify. Render an editorial discovery group without rank labels when the array is empty, or omit the group. Never invent sales, rank or product count. Handle a failed fetch as unavailable rankings, not zero sales, and use real public catalog links.

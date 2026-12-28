@@ -34,6 +34,11 @@ public sealed class Cluster7_8LeaderboardController : ControllerBase
         CancellationToken ct = default) =>
         Ok(await _service.GetMyLeaderboardRankAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!, period, periodKey, ct));
 
+    [HttpGet("seller/leaderboard/reward-rules")]
+    [Authorize(Policy = AppPolicies.SellerOnly)]
+    public async Task<ActionResult<LeaderboardRewardRuleDto?>> GetRewardRule(CancellationToken ct) =>
+        Ok(await _service.GetMonthlyWinnerRuleAsync(ct));
+
     [HttpPut("seller/leaderboard/reward-rules")]
     [Authorize(Policy = AppPolicies.SellerOnly)]
     public async Task<ActionResult<LeaderboardRewardRuleDto>> UpsertRewardRule([FromBody] UpsertLeaderboardRewardRuleRequest req, CancellationToken ct) =>

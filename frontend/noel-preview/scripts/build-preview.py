@@ -16,7 +16,7 @@ html=re.sub(r'<script defer src="(?:app|spring)\.js"></script>\s*','',html)
 scripts='\n<script type="application/json" id="dx-fixtures">'+json_safe(fixture)+'</script>\n<script>window.DX_ASSETS='+json_safe(assets)+';</script>\n'
 scripts+='<script>window.DX_CORE_FIXTURES='+json_safe(json.loads((root/'core-fixtures.json').read_text(encoding='utf-8')))+';window.DX_LOCALITIES='+json_safe(json.loads((root/'localities.json').read_text(encoding='utf-8')))+';</script>\n'
 scripts+='<script>window.DX_CONTRACT_PATHS='+json_safe({k:list(v.keys()) for k,v in json.loads((root/'api-contract.json').read_text(encoding='utf-8'))['paths'].items()})+';</script>\n'
-for f in ['app.js','spring.js','experience.js','editorial.js','core.js','live.js','operations.js','ai-support.js','account-noel.js']:
+for f in ['app.js','spring.js','experience.js','editorial.js','core.js','live.js','operations.js','ai-support.js','account-noel.js','security.js','owner-admin.js','custom-media.js','store-admin.js','notifications.js','commerce-ops.js','seller-catalog.js','bulk.js','reviews.js','marketing.js','loyalty.js','seller-reconciliation.js']:
  scripts+='<script>'+js_safe((dist/f).read_text(encoding='utf-8'))+'</script>\n'
 scripts+='<script>if(typeof liveBoot==="function"){liveBoot()}else{document.querySelector("#stage").textContent="Không thể khởi tạo API local."}</script>\n'
 html=html.replace('</body>',scripts+'</body>')

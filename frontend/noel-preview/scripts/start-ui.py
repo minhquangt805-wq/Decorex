@@ -53,11 +53,29 @@ def main():
     parser.add_argument("--ui-port", type=int, choices=UI_PORTS, default=3092)
     parser.add_argument("--expect-catalog", type=int)
     parser.add_argument("--expect-occasions", type=int)
+    parser.add_argument("--synthetic-handoff", action="store_true", help="Enable guarded synthetic-hand-off test marker.")
     parser.add_argument("--verify-only", action="store_true", help="Check the demo API and bundled UI, but do not launch the server.")
     parser.add_argument("--rebuild", action="store_true", help="Rebuild the self-contained HTML from bundled local sources.")
     args = parser.parse_args()
     try:
         check_api(args.api_port, args.expect_catalog, args.expect_occasions)
+        if args.synthetic_handoff:
+            marker = json.loads((BASE.parents[1] / "handoff/.runtime/local.json").read_text())
+            if marker.get("apiPort") != args.api_port or marker.get("uiPort") != args.ui_port:
+                raise RuntimeError("Synthetic test runtime marker does not match selected ports.")
+            seen = set()
+            page = 1
+            while True:
+                with opener.open(f"http://127.0.0.1:{args.api_port}/api/v1/catalog/products?page={page}&pageSize=100",timeout=15) as response:
+                    result = json.loads(response.read())
+                for item in result["items"]:
+                    if not item["slug"].startswith("demo-artificial-"):
+                        raise RuntimeError("Non-synthetic data found. Refusing mutation test marker.")
+                    seen.add(item["id"])
+                if page >= result["totalPages"]: break
+                page += 1
+            if len(seen) != 256:
+                raise RuntimeError("Synthetic test requires exactly 256 unique demo products.")
         if args.rebuild:
             subprocess.run([sys.executable, str(BASE / "scripts" / "build-preview.py")], check=True)
         index = BASE / "dist" / "index.html"
@@ -68,7 +86,7 @@ def main():
     if args.verify_only:
         print("Bundled UI present. No server started.")
         return
-    env = dict(os.environ, DECOREX_API_PORT=str(args.api_port), DECOREX_UI_PORT=str(args.ui_port))
+    env = dict(os.environ, DECOREX_API_PORT=str(args.api_port), DECOREX_UI_PORT=str(args.ui_port), DECOREX_SYNTHETIC_HANDOFF="1" if args.synthetic_handoff else "0")
     print(f"Open http://127.0.0.1:{args.ui_port}/#/products (local demo; no real purchasing).", flush=True)
     try:
         subprocess.run([sys.executable, str(BASE / "scripts" / "serve-preview.py")], env=env, check=True)

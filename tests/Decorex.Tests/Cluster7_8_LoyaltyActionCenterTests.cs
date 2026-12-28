@@ -137,23 +137,35 @@ public sealed class Cluster7_8_LoyaltyActionCenterTests : IAsyncLifetime
         Assert.Equal("WoolKing", board[1].DisplayName);
         Assert.Equal(500_000, board[1].ClampedSpendVnd);
 
-        // Configure Weekly Rank #1 reward (15,000 VND) -> Finalize past week -> Opt-out Customer1 gets private reward idempotently!
-        (await seller.PutAsJsonAsync("/api/v1/seller/leaderboard/reward-rules", new UpsertLeaderboardRewardRuleRequest(
-            LeaderboardPeriodType.Weekly, RankPosition: 1, VoucherDiscountType.FixedVnd, 15_000, null, 200_000, 30, true))).EnsureSuccessStatusCode();
-
+        // Revised merchant rule: weekly standings are informational; only monthly #1 earns benefits for the following month.
+        var reward = new UpsertLeaderboardRewardRuleRequest(LeaderboardPeriodType.Weekly, RankPosition: 1,
+            VoucherDiscountType.FixedVnd, 15_000, null, 200_000, 30, true);
+        Assert.Equal(HttpStatusCode.BadRequest,(await seller.PutAsJsonAsync("/api/v1/seller/leaderboard/reward-rules",reward)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,(await seller.PutAsJsonAsync("/api/v1/seller/leaderboard/reward-rules",reward with{PeriodType=LeaderboardPeriodType.Monthly,RankPosition=2})).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,(await seller.PutAsJsonAsync("/api/v1/seller/leaderboard/reward-rules",reward with{PeriodType=LeaderboardPeriodType.Monthly,ValidDays=365})).StatusCode);
+        (await seller.PutAsJsonAsync("/api/v1/seller/leaderboard/reward-rules",reward with{PeriodType=LeaderboardPeriodType.Monthly})).EnsureSuccessStatusCode();
         var fin1 = await (await seller.PostAsJsonAsync("/api/v1/seller/leaderboard/finalize",
-            new FinalizeLeaderboardPeriodRequest(LeaderboardPeriodType.Weekly, pastWeekKey)))
-            .Content.ReadFromJsonAsync<FinalizeLeaderboardPeriodResponse>(JsonOpts);
-        Assert.False(fin1!.AlreadyFinalized);
-        Assert.Equal(1, fin1.RewardsGrantedCount);
-
+            new FinalizeLeaderboardPeriodRequest(LeaderboardPeriodType.Weekly, pastWeekKey))).Content.ReadFromJsonAsync<FinalizeLeaderboardPeriodResponse>(JsonOpts);
+        Assert.False(fin1!.AlreadyFinalized);Assert.Equal(0,fin1.RewardsGrantedCount);
         var fin2 = await (await seller.PostAsJsonAsync("/api/v1/seller/leaderboard/finalize",
-            new FinalizeLeaderboardPeriodRequest(LeaderboardPeriodType.Weekly, pastWeekKey)))
-            .Content.ReadFromJsonAsync<FinalizeLeaderboardPeriodResponse>(JsonOpts);
+            new FinalizeLeaderboardPeriodRequest(LeaderboardPeriodType.Weekly, pastWeekKey))).Content.ReadFromJsonAsync<FinalizeLeaderboardPeriodResponse>(JsonOpts);
         Assert.True(fin2!.AlreadyFinalized);
-
+        using(var scope=_factory.Services.CreateScope())
+        {
+            var db=scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var engine=scope.ServiceProvider.GetRequiredService<LoyaltyLeaderboardService>();
+            var cutoff=LoyaltyLeaderboardService.GetPeriodEndUtc(LeaderboardPeriodType.Monthly,"2025-03");
+            var monthly=await engine.FinalizePeriodAndGrantRewardsAsync(new FinalizeLeaderboardPeriodRequest(LeaderboardPeriodType.Monthly,"2025-03"),default,cutoff.AddDays(1));
+            Assert.Equal(1,monthly.RewardsGrantedCount);
+            var grant=await db.LeaderboardRewardGrants.SingleAsync(g=>g.PeriodType==LeaderboardPeriodType.Monthly&&g.PeriodKey=="2025-03");
+            Assert.Equal(c1.Id,grant.CustomerId);
+            var v=await db.Vouchers.SingleAsync(v=>v.Id==grant.VoucherId);
+            Assert.True(v.IsPrivate);Assert.Equal(cutoff.ToOffset(TimeSpan.FromHours(7)).AddMonths(1).ToUniversalTime(),v.ExpiresAtUtc);
+            var again=await engine.FinalizePeriodAndGrantRewardsAsync(new FinalizeLeaderboardPeriodRequest(LeaderboardPeriodType.Monthly,"2025-03"),default,cutoff.AddDays(2));
+            Assert.True(again.AlreadyFinalized);
+        }
         var c1Wallet = await customer1.GetFromJsonAsync<List<VoucherDto>>("/api/v1/vouchers/my-wallet", JsonOpts);
-        Assert.Contains(c1Wallet!, v => v.IsPrivate && v.Code.StartsWith($"LBW-{pastWeekKey.Replace("-", "")}-R1"));
+        Assert.DoesNotContain(c1Wallet!, v => v.Code.StartsWith("LBW-")||v.Code.StartsWith("LBM-202503"));
 
         // 5. Actionable Seller Action Center Queue returns real per-resource items
         var queue = await seller.GetFromJsonAsync<List<ActionCenterItemDto>>("/api/v1/seller/action-center/queue", JsonOpts);

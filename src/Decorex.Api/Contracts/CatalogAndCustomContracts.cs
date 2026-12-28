@@ -75,6 +75,9 @@ public sealed record ProductSummaryDto(
     IReadOnlyList<string>? OccasionSlugs = null,
     IReadOnlyList<string>? RecipientSlugs = null);
 
+// Public lifetime ranking of actual retained delivered catalog units. No order/customer records.
+public sealed record BestSellerDto(int Rank, long SoldQuantity, ProductSummaryDto Product);
+
 public sealed record ProductDetailDto(
     Guid Id,
     string Slug,
@@ -137,6 +140,31 @@ public sealed record CreateProductVariantRequest(
     DepositCalculationMode? DepositModeOverride = null,
     [Range(0, 100)] int? DepositPercentOverride = null,
     [Range(0, 50_000_000)] long? DepositFixedVndOverride = null);
+
+// Seller-only catalog variant management. Physical inventory is modified via the ledger endpoint.
+public sealed record VariantManagementDto(
+    ProductVariantDto Variant, bool IsActive, int OnHandQty, int ReservedQty, int CommittedQty,
+    int BackorderUsedQty, int BackorderCapacityLimit, int LowStockThreshold, Guid? PackingProfileId, string StateFingerprint);
+public sealed record UpdateVariantManagementRequest(
+    [Required, StringLength(64, MinimumLength = 64)] string ExpectedFingerprint,
+    [Required, MaxLength(120)] string NameVi,
+    [Required, MaxLength(120)] string NameEn,
+    [Range(1_000,100_000_000)] long PriceVnd,
+    bool AllowBackorder,
+    [Range(0,1_000)] int BackorderCapacityLimit,
+    [Range(1,90)] int EstimatedLeadTimeDays,
+    [Range(0,10_000)] int LowStockThreshold,
+    Guid? PackingProfileId,
+    bool IsActive,
+    [MaxLength(64)] string? ColorCode = null,
+    [MaxLength(120)] string? ColorNameVi = null,
+    [MaxLength(120)] string? ColorNameEn = null,
+    [MaxLength(64)] string? SizeCode = null,
+    [MaxLength(120)] string? SizeNameVi = null,
+    [MaxLength(120)] string? SizeNameEn = null,
+    DepositCalculationMode? DepositModeOverride = null,
+    [Range(0,100)] int? DepositPercentOverride = null,
+    [Range(0,50_000_000)] long? DepositFixedVndOverride = null);
 
 public sealed record AdjustInventoryRequest(
     [Range(-10_000, 10_000)] int OnHandDelta,

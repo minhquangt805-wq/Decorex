@@ -9,33 +9,34 @@ const moods={
  christmas:{name:'NOËL · THE WINTER WORKSHOP',description:'Mang hơi ấm của tiệm vào từng món quà.'},
  spring:{name:'BLOOM · THE SPRING ATELIER',description:'Gửi một mùa mới bằng những đóa hoa len.'}
 };
+/* A real sales ranking is never inferred from inventory, popularity or demo data. */
+let winterBestSellers=[];
 function winterCollection(){
- const ps=fixture.productsPaged.items,p=ps[0];
- return `<section class="winter-selection winter-shop-world" aria-label="Bộ sưu tập Giáng sinh">
- <div class="winter-shop-glow" aria-hidden="true"></div>
- <div class="winter-shop-inner">
- <div class="winter-shop-intro scroll-reveal"><div><span class="eyebrow">FROM THE WORKSHOP · NOËL COLLECTION</span><h2>Hơi ấm<br>được dệt nên.</h2></div><div><p>Chặng cuối của câu chuyện là chọn một món quà. Mỗi món len trong bộ sưu tập vẫn mang theo màu sắc, ánh sáng và chất liệu từ xưởng nhỏ ngày đông.</p><a class="winter-quiet-link" href="#/products">Xem toàn bộ bộ sưu tập</a></div></div>
- <div class="winter-feature scroll-reveal" id="winterFeature">
-  <div class="winter-feature-art"><img id="winterFeatureImage" src="${productImg(p)}" alt="${esc(pname(p))}"><span class="winter-feature-medal">MADE<br>WITH<br>LOVE</span><div class="winter-feature-ribbon"></div></div>
-  <div class="winter-feature-content">
-    <span class="eyebrow">CHỌN MÓN QUÀ CỦA BẠN</span>
-    <div id="winterFeatureBadge">${badge(p.availabilityStatus)}</div>
-    <h3 id="winterFeatureName">${esc(pname(p))}</h3>
-    <p id="winterFeatureCaption">${esc(productContext(p))}</p>
-    <div id="winterFeaturePrice" class="winter-feature-price">${money(p.minPriceVnd)}</div>
-    <a class="btn winter-shop-button" id="winterFeatureLink" href="#/product/${p.slug}">Xem món quà</a>
-    <div class="winter-feature-picks" aria-label="Chọn món quà">${ps.map((x,i)=>`<button data-action="winter-feature" data-index="${i}" aria-label="${esc(pname(x))}" aria-pressed="${i===0}"><span>${esc(["Hoa len","Thỏ len","Khăn len","Thiết kế riêng"][i])}</span></button>`).join('')}</div>
-   </div>
- </div>
- <div class="winter-gift-index scroll-reveal"><div><span class="eyebrow">THE GIFT CORRESPONDENCE</span><h2>Chọn theo câu chuyện.</h2></div><a href="#/occasions" class="gift-index-letter"><span>DECOREX · GIFT NOTES</span><strong>Món quà dành cho ai?</strong><small>Mở sổ quà theo từng dịp <span>→</span></small></a></div>
+ const catalog=fixture.productsPaged?.items||[],cats=fixture.categories||[];
+ const eligible=p=>p&&p.isPublished===true&&p.kind!=='CustomTemplate'&&p.primaryImageUrl;
+ const ranked=winterBestSellers.filter(x=>Number.isInteger(x.rank)&&x.rank>0&&x.soldQuantity>0&&x.product?.isPublished===true&&x.product.kind!=='CustomTemplate').slice(0,3);
+ const groups=cats.map(category=>({category,items:catalog.filter(p=>p.categorySlug===category.slug&&eligible(p))}))
+   .filter(g=>g.items.length).sort((a,b)=>b.items.length-a.items.length||a.category.nameVi.localeCompare(b.category.nameVi,'vi'));
+ const picks=groups.slice(0,3).map(({items})=>items.find(p=>p.availabilityStatus==='InStock')||items[0]);
+ const remainder=catalog.filter(p=>eligible(p)&&!picks.some(x=>x.id===p.id)).sort((a,b)=>Number(b.availabilityStatus==='InStock')-Number(a.availabilityStatus==='InStock'));
+ while(picks.length<3&&remainder.length)picks.push(remainder.shift());
+ const isRanked=ranked.length>0;
+ const sets=isRanked?ranked:picks.map(product=>({product}));
+ const entries=sets.map(({product,rank},i)=>{
+   const name=pname(product),price=product.minPriceVnd>0?money(product.minPriceVnd):'';
+   return `<a class="winter-curated-item" href="#/product/${encodeURIComponent(product.slug)}" aria-label="${esc(name)}" data-product-slug="${esc(product.slug)}">
+    <div class="winter-curated-image"><div class="winter-showcase-window"><img src="${esc(productImg(product))}" alt="${esc(name)}" loading="lazy"></div><div class="winter-showcase-cord" aria-hidden="true"></div>
+    <span class="winter-curated-number">${isRanked?`<small>TOP</small><b>${rank}</b>`:'<span aria-hidden="true">✳</span>'}</span></div>
+    <div class="winter-curated-caption"><span class="winter-curated-kicker">${isRanked?'ĐƯỢC YÊU THÍCH':'GỢI Ý TỪ TIỆM'}</span><h3>${esc(name)}</h3><p>${price?esc(price):'Khám phá món quà'}</p><span class="winter-curated-arrow" aria-hidden="true">↗</span></div></a>`;
+ }).join('');
+ return `<section class="winter-selection winter-shop-world winter-curated winter-showcase" aria-label="${isRanked?'Quà bán chạy':'Quà nổi bật'}" data-ranking="${isRanked?'best-sellers':'editorial'}">
+ <div class="winter-shop-glow" aria-hidden="true"></div><div class="winter-shop-inner">
+ <div class="winter-shop-intro winter-showcase-heading"><div><span class="eyebrow">DECOREX · NOËL / THE GIFT WINDOW</span><h2>${isRanked?'Quà bán chạy':'Những món quà'}<br><em>${isRanked?'nhất tiệm.':'của mùa đông.'}</em></h2></div><div><p>${isRanked?'Những món được khách chọn nhiều nhất, dựa trên số lượng đã bán và giao thành công.':'Một vài gợi ý từ bộ sưu tập quà len của tiệm. Mỗi món là một chút ấm áp mang về nhà.'}</p><a class="winter-quiet-link" href="#/products">Khám phá bộ sưu tập <span aria-hidden="true">↗</span></a></div></div>
+ ${sets.length?`<div class="winter-showcase-rail" aria-hidden="true"><span></span><span>✦</span><span></span></div><div class="winter-curated-grid" data-count="${sets.length}">${entries}</div>`:`<div class="winter-curated-empty"><p>Bộ sưu tập đang được cập nhật.</p><a href="#/products" class="winter-quiet-link">Ghé bộ sưu tập →</a></div>`}
  </div></section>`;
 }
-function selectWinterFeature(i){
- const p=fixture.productsPaged.items[i],f=$('#winterFeature');if(!p||!f)return;
- const im=$('#winterFeatureImage');im.src=productImg(p);im.alt=pname(p);$('#winterFeatureBadge').innerHTML=badge(p.availabilityStatus);$('#winterFeatureName').textContent=pname(p);$('#winterFeatureCaption').textContent=productContext(p);$('#winterFeaturePrice').textContent=money(p.minPriceVnd);$('#winterFeatureLink').href='#/product/'+p.slug;
- $$('.winter-feature-picks button').forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));
- f.classList.remove('gift-change');void f.offsetWidth;f.classList.add('gift-change');
-}
+// Compatibility for old event handlers. No indexed product buttons remain in the curated collection.
+function selectWinterFeature(i){}
 let sharedPhoto=null;
 function decorateExperience(route,changed){
  const main=stage.querySelector('main');if(!main)return;

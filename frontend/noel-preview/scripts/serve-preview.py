@@ -36,7 +36,7 @@ class Preview(SimpleHTTPRequestHandler):
             self.send_error(413)
             return
         data = self.rfile.read(n) if n else None
-        headers = {k: self.headers[k] for k in ('Content-Type', 'Authorization', 'Accept') if k in self.headers}
+        headers = {k: self.headers[k] for k in ('Content-Type', 'Authorization', 'Accept', 'Cookie', 'X-CSRF-TOKEN') if k in self.headers}
         try:
             res = opener.open(Request(f'http://127.0.0.1:{API_PORT}' + self.path,
                                       data=data, headers=headers, method=self.command), timeout=30)
@@ -49,6 +49,8 @@ class Preview(SimpleHTTPRequestHandler):
             self.send_response(res.status)
             self.send_header('Content-Type', res.headers.get('Content-Type', 'application/json'))
             self.send_header('Cache-Control', 'no-store')
+            for cookie in res.headers.get_all('Set-Cookie', []):
+                self.send_header('Set-Cookie', cookie)
             self.end_headers()
             if self.command != 'HEAD':
                 self.wfile.write(res.read())
@@ -56,7 +58,7 @@ class Preview(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/__decorex_local_config.json':
             data = json.dumps({"mode": "local-preview", "uiPort": UI_PORT,
-                               "apiBase": "/api/v1", "checkoutDisabled": True}).encode('utf-8')
+                               "apiBase": "/api/v1", "authMode": "cookie", "checkoutDisabled": True, "syntheticHandoff": os.environ.get("DECOREX_SYNTHETIC_HANDOFF") == "1", "syntheticOrderQa": os.environ.get("DECOREX_SYNTHETIC_ORDER_QA") == "1"}).encode('utf-8')
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Cache-Control', 'no-store')

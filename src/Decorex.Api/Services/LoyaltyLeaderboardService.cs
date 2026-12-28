@@ -52,7 +52,7 @@ public sealed class LoyaltyLeaderboardService
         var (_, current) = GetVietnamPeriodKeys(now);
         var snapshots = await db.MembershipSnapshots.Where(s => s.CustomerId == customerId && s.YearMonth != current)
             .OrderByDescending(s => s.YearMonth).ToListAsync(ct);
-        var finalized = snapshots.FirstOrDefault(s => string.CompareOrdinal(s.YearMonth, prior) <= 0 &&
+        var finalized = snapshots.FirstOrDefault(s => s.YearMonth == prior &&
             s.CalculatedAtUtc >= GetPeriodEndUtc(LeaderboardPeriodType.Monthly, s.YearMonth) && s.CalculatedAtUtc <= now);
         return (finalized?.TierCode ?? "BRONZE", finalized?.YearMonth != prior);
     }
@@ -151,8 +151,16 @@ public sealed class LoyaltyLeaderboardService
         await tx.CommitAsync(ct);
     }
 
+    public async Task<LeaderboardRewardRuleDto?> GetMonthlyWinnerRuleAsync(CancellationToken ct) =>
+        await _db.LeaderboardRewardRules.Where(r=>r.PeriodType==LeaderboardPeriodType.Monthly&&r.RankPosition==1)
+            .Select(r=>new LeaderboardRewardRuleDto(r.Id,r.PeriodType,r.RankPosition,r.DiscountType,r.DiscountValue,r.MaxDiscountVnd,r.MinOrderSubtotalVnd,r.ValidDays,r.IsActive)).SingleOrDefaultAsync(ct);
+
     public async Task<LeaderboardRewardRuleDto> UpsertRewardRuleAsync(UpsertLeaderboardRewardRuleRequest req, CancellationToken ct)
     {
+        if (req.IsActive && (req.PeriodType != LeaderboardPeriodType.Monthly || req.RankPosition != 1 || req.ValidDays > 31))
+            throw new DomainException("MONTHLY_WINNER_ONLY", "Ranking benefits are limited to the monthly first-place winner and at most the following calendar month.");
+        if (req.DiscountType == VoucherDiscountType.Percentage && req.DiscountValue > 100 || req.MaxDiscountVnd is <= 0)
+            throw new DomainException("INVALID_VOUCHER_DISCOUNT", "Invalid discount percentage or cap.");
         var rule = await _db.LeaderboardRewardRules.FirstOrDefaultAsync(
             r => r.PeriodType == req.PeriodType && r.RankPosition == req.RankPosition, ct);
         if (rule is null)
@@ -217,7 +225,7 @@ public sealed class LoyaltyLeaderboardService
         return new MyLeaderboardRankDto(
             periodType, resolvedKey, mine?.RankPosition, rawSigned, clamped,
             user?.LeaderboardPublicConsent ?? false,
-            EligibleForReward: clamped > 0 && mine is not null,
+            EligibleForReward: periodType == LeaderboardPeriodType.Monthly && clamped > 0 && mine?.RankPosition == 1,
             RewardGranted: granted);
     }
 
@@ -275,10 +283,13 @@ public sealed class LoyaltyLeaderboardService
             });
         }
 
-        var rules = await _db.LeaderboardRewardRules
-            .Where(r => r.PeriodType == req.PeriodType && r.IsActive)
-            .OrderBy(r => r.RankPosition)
-            .ToListAsync(ct);
+        // Weekly ranking is informational only. Never grant for an old closed month after its next-month benefit window.
+        var benefitEndUtc = req.PeriodType == LeaderboardPeriodType.Monthly
+            ? periodEndUtc.ToOffset(VietnamOffset).AddMonths(1).ToUniversalTime() : periodEndUtc;
+        var rules = req.PeriodType == LeaderboardPeriodType.Monthly && now < benefitEndUtc
+            ? await _db.LeaderboardRewardRules.Where(r => r.PeriodType == LeaderboardPeriodType.Monthly && r.RankPosition == 1 && r.IsActive)
+                .ToListAsync(ct)
+            : new List<LeaderboardRewardRule>();
 
         int grantedCount = 0;
         foreach (var rule in rules)
@@ -303,7 +314,7 @@ public sealed class LoyaltyLeaderboardService
                 AssignedCustomerId = winner.CustomerId,
                 IsActive = true,
                 StartsAtUtc = now,
-                ExpiresAtUtc = now.AddDays(rule.ValidDays)
+                ExpiresAtUtc = new[] { now.AddDays(Math.Clamp(rule.ValidDays, 1, 31)), benefitEndUtc }.Min()
             };
             _db.Vouchers.Add(voucher);
             _db.LeaderboardRewardGrants.Add(new LeaderboardRewardGrant

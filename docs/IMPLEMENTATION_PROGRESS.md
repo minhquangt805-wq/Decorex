@@ -67,3 +67,19 @@ After browser agent QA clearance, restarted only isolated localhost 5099 preview
 ### Noël local test handoff (public-safe)
 
 - Local reviewed core Release 129/129 PASS; no shipping activation. New public-safe handoff includes deterministic synthetic 280 products / 2,944 variants / 256 published / 11 occasions, not actual merchant data, media or stock. Three separated synthetic accounts, isolated loopback API and fresh dedicated PostgreSQL, all providers simulated, store paused. Verified fresh synthetic runtime via Seller APIs. Setup and testing: [handoff/README.md](../handoff/README.md). No remote hosting changes.
+
+
+## 2026-12-28 overnight production completion
+Owner asked to finish non-shipping functions and test real user flows. See [production completion register](PRODUCTION_COMPLETION_REGISTER.md) for external comparison, evidence and remaining gates. Local changes only; public site/main untouched; checkout remains disabled.
+
+
+## Local follow-up: public best-seller ranking
+
+Added anonymous `GET /api/v1/catalog/best-sellers` (up to 3 public catalog products). Rank uses actual lifetime retained units across variants from delivered/completed non-custom order lines. Confirmed returned/exchanged quantities and settled return refunds are deducted (never below zero per line); pending/rejected claims are not deducted, replacements do not create new sales. Verified simulated receipts linked directly or by allocation are excluded. Published, non-discontinued normal catalog products with an active variant are eligible; zero quantities never receive a rank. Equal counts are ordered by product GUID. No order, customer or transaction details are returned. Empty store returns `[]`; editorial recommendations must not be presented as best sellers.
+
+Focused PostgreSQL Release `CatalogBestSellerTests` **2/2 PASS** on the disposable `decorex_test` database; includes zero sales, mixed variants/statuses, real partial/full returns, exchange, pending/rejected claims, simulated allocations, hidden/discontinued/custom/no-active products, top-three limit and deterministic ties. No migration, checkout, shipping, hosting or live provider change.
+
+### 2026-12-29 — Noël local visual acceptance follow-up
+- Santa and deer use one connected original sleigh artwork; the hero yarn uses the same wool-ball artwork as custom design with the gold path drawn up to its exact transformed endpoint. Text transitions no longer overlap. Tested at 1440, 1024 and 390 widths; 39 forward/reverse samples, 14/14 motion assertions.
+- Replaced the redundant homepage category story and gift-index with a bounded Noël gift window: one featured piece, two supporting pieces, uncropped catalog photographs, direct product links, responsive layout. Real best-seller ranking comes exclusively from the new endpoint; before any valid delivered sales, the gift window is explicitly editorial and has no numerical ranks. References: Baymard DTC UX benchmark (https://baymard.com/research-articles/dtc-benchmark); Pentagram Cartier exhibition graphics (https://www.pentagram.com/work/cartier?rel=discipline&rel-id=4).
+- 17/17 isolated browser checks, 2/2 focused PostgreSQL ranking tests. Actual local API startup passed (256 published products, 11 occasions, no orders/payments). No hosted change or real checkout enabled.

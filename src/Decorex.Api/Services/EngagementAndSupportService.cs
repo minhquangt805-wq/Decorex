@@ -46,10 +46,35 @@ public sealed class EngagementAndSupportService
         {
             var rawName = names.GetValueOrDefault(r.CustomerId, "Customer");
             var display = r.IsAnonymous ? MaskName(rawName) : rawName;
-            return new ProductReviewDto(r.Id, r.ProductId, r.OrderId, display, r.IsAnonymous, r.Rating, r.Comment, r.SellerReply, r.SellerRepliedAtUtc, r.CreatedAtUtc, r.IsMediaHidden ? Array.Empty<Guid>() : JsonSerializer.Deserialize<List<Guid>>(r.MediaIdsJson ?? "[]"), r.SupplementComment, r.IsMediaHidden ? Array.Empty<Guid>() : JsonSerializer.Deserialize<List<Guid>>(r.SupplementMediaIdsJson ?? "[]"));
+            return new ProductReviewDto(r.Id, r.ProductId, null, display, r.IsAnonymous, r.Rating, r.Comment, r.SellerReply, r.SellerRepliedAtUtc, r.CreatedAtUtc, r.IsMediaHidden ? Array.Empty<Guid>() : JsonSerializer.Deserialize<List<Guid>>(r.MediaIdsJson ?? "[]"), r.SupplementComment, r.IsMediaHidden ? Array.Empty<Guid>() : JsonSerializer.Deserialize<List<Guid>>(r.SupplementMediaIdsJson ?? "[]"));
         }).ToList();
 
         return PaginationHelper.Create(items, p, ps, total);
+    }
+
+    public async Task<IReadOnlyList<ReviewEligibleOrderDto>> ListReviewEligibleOrdersAsync(string customerId, Guid productId, CancellationToken ct)
+    {
+        var variants = _db.ProductVariants.Where(v => v.ProductId == productId).Select(v => v.Id);
+        return await _db.Orders.Where(o => o.CustomerId == customerId &&
+            (o.Status == OrderStatus.Delivered || o.Status == OrderStatus.Completed) &&
+            o.Items.Any(i => i.VariantId.HasValue && variants.Contains(i.VariantId.Value)) &&
+            !_db.ProductReviews.Any(r => r.CustomerId == customerId && r.ProductId == productId && r.OrderId == o.Id))
+            .OrderByDescending(o => o.CreatedAtUtc).Take(100)
+            .Select(o => new ReviewEligibleOrderDto(o.Id,o.OrderNumber,o.HasCustomItems)).ToListAsync(ct);
+    }
+
+    public async Task<PagedResult<ManagedReviewDto>> ListManagedReviewsAsync(string userId, bool seller, int page, int pageSize, CancellationToken ct)
+    {
+        var (p,ps)=PaginationHelper.Normalize(page,pageSize);
+        var q=_db.ProductReviews.AsQueryable();
+        if (!seller) q=q.Where(r=>r.CustomerId==userId);
+        var total=await q.CountAsync(ct);
+        var rows=await q.OrderByDescending(r=>r.CreatedAtUtc).Skip((p-1)*ps).Take(ps).ToListAsync(ct);
+        var productIds=rows.Select(r=>r.ProductId).Distinct().ToList();
+        var names=await _db.Products.Where(x=>productIds.Contains(x.Id)).ToDictionaryAsync(x=>x.Id,x=>x.NameVi,ct);
+        return PaginationHelper.Create(rows.Select(r=>new ManagedReviewDto(r.Id,r.ProductId,r.OrderId,names.GetValueOrDefault(r.ProductId,"Sản phẩm"),
+            r.Rating,r.Comment,r.SupplementComment,r.IsHidden,r.IsMediaHidden,r.ModerationReason,r.AppealNotes,r.AllowPublicCustomPhoto,r.SellerReply,r.CreatedAtUtc,
+            JsonSerializer.Deserialize<List<Guid>>(r.MediaIdsJson??"[]")??[],JsonSerializer.Deserialize<List<Guid>>(r.SupplementMediaIdsJson??"[]")??[])).ToList(),p,ps,total);
     }
 
     public async Task<ProductReviewDto> CreateVerifiedReviewAsync(string customerId, CreateReviewRequest req, CancellationToken ct)
@@ -115,9 +140,16 @@ public sealed class EngagementAndSupportService
 
     public async Task ReportReviewAsync(Guid reviewId, string userId, ReportReviewRequest req, CancellationToken ct)
     {
-        if (!await _db.ProductReviews.AnyAsync(r => r.Id == reviewId, ct)) throw new KeyNotFoundException("Review not found.");
-        _db.ReviewReports.Add(new ReviewReport { ReviewId = reviewId, ReportedByUserId = userId, Reason = req.Reason.Trim() });
-        await _db.SaveChangesAsync(ct);
+        if (string.IsNullOrWhiteSpace(req.Reason)) throw new DomainException("REVIEW_REPORT_REASON_REQUIRED", "A report requires a reason.");
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        if (!await _db.ProductReviews.AnyAsync(r => r.Id == reviewId && !r.IsHidden, ct)) throw new KeyNotFoundException("Review not found.");
+        if (!await _db.ReviewReports.AnyAsync(r=>r.ReviewId==reviewId&&r.ReportedByUserId==userId&&!r.Resolved,ct))
+        {
+            _db.ReviewReports.Add(new ReviewReport { ReviewId = reviewId, ReportedByUserId = userId, Reason = req.Reason.Trim() });
+            await _db.SaveChangesAsync(ct);
+        }
+        await tx.CommitAsync(ct);
     }
 
     // --- Membership, Vouchers & Leaderboard ---
@@ -125,7 +157,7 @@ public sealed class EngagementAndSupportService
     {
         var now = DateTimeOffset.UtcNow;
         return await _db.Vouchers
-            .Where(v => v.IsActive && !v.IsPrivate && v.ExpiresAtUtc > now)
+            .Where(v => v.IsActive && !v.IsPrivate && v.StartsAtUtc <= now && v.ExpiresAtUtc > now && v.UsedCount < v.UsageLimit)
             .OrderBy(v => v.MinOrderSubtotalVnd)
             .Select(v => new VoucherDto(v.Id, v.Code, v.TitleVi, v.TitleEn, v.DiscountType, v.DiscountValue, v.MaxDiscountVnd, v.MinOrderSubtotalVnd, v.UsageLimit, v.UsedCount, v.RequiredTierCode, v.IsActive, v.ExpiresAtUtc, v.Group, v.AllowCustomItems, v.PerCustomerLimit, v.IsPrivate, v.IncompatibleWithGroupsCsv))
             .ToListAsync(ct);
@@ -135,16 +167,28 @@ public sealed class EngagementAndSupportService
     {
         var now = DateTimeOffset.UtcNow;
         return await _db.Vouchers
-            .Where(v => v.IsActive && v.ExpiresAtUtc > now && (!v.IsPrivate || v.AssignedCustomerId == customerId))
+            .Where(v => v.IsActive && v.StartsAtUtc <= now && v.ExpiresAtUtc > now && v.UsedCount < v.UsageLimit && (!v.IsPrivate || v.AssignedCustomerId == customerId))
             .OrderByDescending(v => v.IsPrivate)
             .ThenBy(v => v.MinOrderSubtotalVnd)
             .Select(v => new VoucherDto(v.Id, v.Code, v.TitleVi, v.TitleEn, v.DiscountType, v.DiscountValue, v.MaxDiscountVnd, v.MinOrderSubtotalVnd, v.UsageLimit, v.UsedCount, v.RequiredTierCode, v.IsActive, v.ExpiresAtUtc, v.Group, v.AllowCustomItems, v.PerCustomerLimit, v.IsPrivate, v.IncompatibleWithGroupsCsv))
             .ToListAsync(ct);
     }
 
+    public async Task<IReadOnlyList<VoucherDto>> ListManagedVouchersAsync(CancellationToken ct) =>
+        await _db.Vouchers.OrderByDescending(v=>v.StartsAtUtc)
+            .Select(v=>new VoucherDto(v.Id,v.Code,v.TitleVi,v.TitleEn,v.DiscountType,v.DiscountValue,v.MaxDiscountVnd,v.MinOrderSubtotalVnd,v.UsageLimit,v.UsedCount,v.RequiredTierCode,v.IsActive,v.ExpiresAtUtc,v.Group,v.AllowCustomItems,v.PerCustomerLimit,v.IsPrivate,v.IncompatibleWithGroupsCsv,v.StartsAtUtc,v.AssignedCustomerId)).ToListAsync(ct);
+
     public async Task<VoucherDto> CreateVoucherAsync(string sellerId, CreateVoucherRequest req, CancellationToken ct)
     {
         var code = req.Code.Trim().ToUpperInvariant();
+        if (req.StartsAtUtc >= req.ExpiresAtUtc || req.ExpiresAtUtc <= DateTimeOffset.UtcNow)
+            throw new DomainException("INVALID_VOUCHER_TIME","Voucher expiration must be after its start and in the future.");
+        if (req.DiscountType == VoucherDiscountType.Percentage && req.DiscountValue > 100 || req.MaxDiscountVnd is <=0)
+            throw new DomainException("INVALID_VOUCHER_DISCOUNT","Percentages cannot exceed 100 and discount caps must be positive.");
+        if (!string.IsNullOrWhiteSpace(req.RequiredTierCode) && !await _db.MembershipTierRules.AnyAsync(t=>t.Code==req.RequiredTierCode,ct))
+            throw new DomainException("INVALID_VOUCHER_TIER","Required membership tier is not configured.");
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
         if (await _db.Vouchers.AnyAsync(v => v.Code == code, ct))
         {
             throw new DomainException("DUPLICATE_VOUCHER", "Voucher code already exists.", StatusCodes.Status409Conflict);
@@ -182,6 +226,7 @@ public sealed class EngagementAndSupportService
             await CommerceNotifications.ToAccountAsync(_db, assignedId, AppRoles.Customer, "N34", $"{v.Id}:grant", "Voucher", v.Id.ToString(),
                 "/account/vouchers", "Bạn nhận được voucher riêng", "You received a private voucher", CommerceNotifications.EmailMode.Optional, ct);
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return new VoucherDto(v.Id, v.Code, v.TitleVi, v.TitleEn, v.DiscountType, v.DiscountValue, v.MaxDiscountVnd, v.MinOrderSubtotalVnd, v.UsageLimit, v.UsedCount, v.RequiredTierCode, v.IsActive, v.ExpiresAtUtc, v.Group, v.AllowCustomItems, v.PerCustomerLimit, v.IsPrivate, v.IncompatibleWithGroupsCsv);
     }
 

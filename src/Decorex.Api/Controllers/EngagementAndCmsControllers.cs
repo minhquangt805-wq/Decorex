@@ -24,6 +24,16 @@ public sealed class ReviewsController : ControllerBase
         Guid productId, [FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default) =>
         Ok(await _service.ListProductReviewsAsync(productId, page, pageSize, ct));
 
+    [HttpGet("product/{productId:guid}/eligible-orders")]
+    [Authorize(Policy = AppPolicies.CustomerOnly)]
+    public async Task<ActionResult<IReadOnlyList<ReviewEligibleOrderDto>>> EligibleOrders(Guid productId,CancellationToken ct) =>
+        Ok(await _service.ListReviewEligibleOrdersAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!,productId,ct));
+
+    [HttpGet("manage")]
+    [Authorize(Policy = AppPolicies.SellerOrCustomer)]
+    public async Task<ActionResult<PagedResult<ManagedReviewDto>>> Manage([FromQuery]int page=1,[FromQuery]int pageSize=20,CancellationToken ct=default) =>
+        Ok(await _service.ListManagedReviewsAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!,User.IsInRole(AppRoles.Seller),page,pageSize,ct));
+
     [HttpPost]
     [Authorize(Policy = AppPolicies.CustomerOnly)]
     [ProducesResponseType(typeof(ProductReviewDto), StatusCodes.Status201Created)]
@@ -55,6 +65,11 @@ public sealed class LoyaltyAndVouchersController : ControllerBase
     private readonly EngagementAndSupportService _service;
 
     public LoyaltyAndVouchersController(EngagementAndSupportService service) => _service = service;
+
+    [HttpGet("vouchers/manage")]
+    [Authorize(Policy = AppPolicies.SellerOnly)]
+    public async Task<ActionResult<IReadOnlyList<VoucherDto>>> ListManagedVouchers(CancellationToken ct) =>
+        Ok(await _service.ListManagedVouchersAsync(ct));
 
     [HttpGet("vouchers")]
     [AllowAnonymous]

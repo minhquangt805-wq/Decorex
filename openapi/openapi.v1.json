@@ -2868,6 +2868,104 @@
         }
       }
     },
+    "/api/v1/reviews/product/{productId}/eligible-orders": {
+      "get": {
+        "tags": [
+          "11. Product Reviews (Shopee Functional Parity)"
+        ],
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReviewEligibleOrderDto"
+                  }
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReviewEligibleOrderDto"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReviewEligibleOrderDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reviews/manage": {
+      "get": {
+        "tags": [
+          "11. Product Reviews (Shopee Functional Parity)"
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedReviewDtoPagedResult"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedReviewDtoPagedResult"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedReviewDtoPagedResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/reviews": {
       "post": {
         "tags": [
@@ -3126,6 +3224,33 @@
       }
     },
     "/api/v1/seller/leaderboard/reward-rules": {
+      "get": {
+        "tags": [
+          "12. Membership, Vouchers & Leaderboards"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaderboardRewardRuleDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaderboardRewardRuleDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaderboardRewardRuleDto"
+                }
+              }
+            }
+          }
+        }
+      },
       "put": {
         "tags": [
           "12. Membership, Vouchers & Leaderboards"
@@ -3240,6 +3365,44 @@
         "responses": {
           "200": {
             "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/vouchers/manage": {
+      "get": {
+        "tags": [
+          "12. Membership, Vouchers & Leaderboards"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VoucherDto"
+                  }
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VoucherDto"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VoucherDto"
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -6714,6 +6877,44 @@
         }
       }
     },
+    "/api/v1/catalog/best-sellers": {
+      "get": {
+        "tags": [
+          "5. Catalog, Occasions & Inventory"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BestSellerDto"
+                  }
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BestSellerDto"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BestSellerDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/catalog/products/{slug}": {
       "get": {
         "tags": [
@@ -6864,6 +7065,114 @@
               "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProductDetailDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/products/{productId}/variants/manage": {
+      "get": {
+        "tags": [
+          "5. Catalog, Occasions & Inventory"
+        ],
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VariantManagementDto"
+                  }
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VariantManagementDto"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VariantManagementDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/catalog/variants/{variantId}": {
+      "put": {
+        "tags": [
+          "5. Catalog, Occasions & Inventory"
+        ],
+        "parameters": [
+          {
+            "name": "variantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateVariantManagementRequest"
+              }
+            },
+            "text/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateVariantManagementRequest"
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateVariantManagementRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/VariantManagementDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VariantManagementDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VariantManagementDto"
                 }
               }
             }
@@ -8981,6 +9290,13 @@
             }
           },
           {
+            "name": "orderNumber",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "page",
             "in": "query",
             "schema": {
@@ -9056,6 +9372,55 @@
               "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OrderDetailDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/orders/{orderId}/obligations/{obligationId}/payment-instructions": {
+      "get": {
+        "tags": [
+          "8. Orders, Payments & Shipping Adjustments"
+        ],
+        "parameters": [
+          {
+            "name": "orderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "obligationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentInstructionsDto"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentInstructionsDto"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentInstructionsDto"
                 }
               }
             }
@@ -9274,6 +9639,9 @@
           "password": {
             "type": "string",
             "nullable": true
+          },
+          "issueCookie": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -9529,6 +9897,15 @@
           "affectedQty": {
             "type": "integer",
             "format": "int32"
+          },
+          "proposedNewDeadline": {
+            "type": "string",
+            "format": "date",
+            "nullable": true
+          },
+          "customerAcceptedDelay": {
+            "type": "boolean",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -9761,6 +10138,23 @@
         },
         "additionalProperties": false
       },
+      "BestSellerDto": {
+        "type": "object",
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "soldQuantity": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "product": {
+            "$ref": "#/components/schemas/ProductSummaryDto"
+          }
+        },
+        "additionalProperties": false
+      },
       "BuyNowItemInput": {
         "type": "object",
         "properties": {
@@ -9843,6 +10237,10 @@
           },
           "availabilityStatus": {
             "$ref": "#/components/schemas/ProductAvailabilityStatus"
+          },
+          "maxAvailableQuantity": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false
@@ -11714,6 +12112,110 @@
         },
         "additionalProperties": false
       },
+      "ManagedReviewDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "productId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "orderId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "productNameVi": {
+            "type": "string",
+            "nullable": true
+          },
+          "rating": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "comment": {
+            "type": "string",
+            "nullable": true
+          },
+          "supplementComment": {
+            "type": "string",
+            "nullable": true
+          },
+          "isHidden": {
+            "type": "boolean"
+          },
+          "isMediaHidden": {
+            "type": "boolean"
+          },
+          "moderationReason": {
+            "type": "string",
+            "nullable": true
+          },
+          "appealNotes": {
+            "type": "string",
+            "nullable": true
+          },
+          "allowPublicCustomPhoto": {
+            "type": "boolean"
+          },
+          "sellerReply": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "mediaIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "nullable": true
+          },
+          "supplementMediaIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ManagedReviewDtoPagedResult": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagedReviewDto"
+            },
+            "nullable": true
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pageSize": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "totalCount": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "totalPages": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
       "ManualCarrierQuoteDto": {
         "type": "object",
         "properties": {
@@ -12412,6 +12914,44 @@
         },
         "additionalProperties": false
       },
+      "PaymentInstructionsDto": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "obligationId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "providerName": {
+            "type": "string",
+            "nullable": true
+          },
+          "isSimulated": {
+            "type": "boolean"
+          },
+          "paymentReference": {
+            "type": "string",
+            "nullable": true
+          },
+          "amountDueVnd": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "qrCodePayload": {
+            "type": "string",
+            "nullable": true
+          },
+          "expiresAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
       "PaymentObligationDto": {
         "type": "object",
         "properties": {
@@ -12664,7 +13204,7 @@
             "nullable": true
           }
         },
-        "additionalProperties": { }
+        "additionalProperties": {}
       },
       "ProductAvailabilityStatus": {
         "enum": [
@@ -12834,7 +13374,8 @@
           },
           "orderId": {
             "type": "string",
-            "format": "uuid"
+            "format": "uuid",
+            "nullable": true
           },
           "authorDisplayName": {
             "type": "string",
@@ -13910,6 +14451,23 @@
         },
         "additionalProperties": false
       },
+      "ReviewEligibleOrderDto": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "orderNumber": {
+            "type": "string",
+            "nullable": true
+          },
+          "hasCustomItems": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "ReviewReportDto": {
         "type": "object",
         "properties": {
@@ -14048,6 +14606,9 @@
           "createdAtUtc": {
             "type": "string",
             "format": "date-time"
+          },
+          "canManageProviderIntegrations": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -15033,6 +15594,93 @@
             "type": "integer",
             "format": "int64",
             "nullable": true
+          },
+          "expectedSettingsVersion": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateVariantManagementRequest": {
+        "type": "object",
+        "properties": {
+          "expectedFingerprint": {
+            "type": "string",
+            "nullable": true
+          },
+          "nameVi": {
+            "type": "string",
+            "nullable": true
+          },
+          "nameEn": {
+            "type": "string",
+            "nullable": true
+          },
+          "priceVnd": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "allowBackorder": {
+            "type": "boolean"
+          },
+          "backorderCapacityLimit": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "estimatedLeadTimeDays": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "lowStockThreshold": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "packingProfileId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "isActive": {
+            "type": "boolean"
+          },
+          "colorCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "colorNameVi": {
+            "type": "string",
+            "nullable": true
+          },
+          "colorNameEn": {
+            "type": "string",
+            "nullable": true
+          },
+          "sizeCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "sizeNameVi": {
+            "type": "string",
+            "nullable": true
+          },
+          "sizeNameEn": {
+            "type": "string",
+            "nullable": true
+          },
+          "depositModeOverride": {
+            "$ref": "#/components/schemas/DepositCalculationMode"
+          },
+          "depositPercentOverride": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "depositFixedVndOverride": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -15389,6 +16037,51 @@
         },
         "additionalProperties": false
       },
+      "VariantManagementDto": {
+        "type": "object",
+        "properties": {
+          "variant": {
+            "$ref": "#/components/schemas/ProductVariantDto"
+          },
+          "isActive": {
+            "type": "boolean"
+          },
+          "onHandQty": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "reservedQty": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "committedQty": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "backorderUsedQty": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "backorderCapacityLimit": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "lowStockThreshold": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "packingProfileId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "stateFingerprint": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
       "VerifyEmailRequest": {
         "type": "object",
         "properties": {
@@ -15509,6 +16202,15 @@
             "type": "boolean"
           },
           "incompatibleWithGroupsCsv": {
+            "type": "string",
+            "nullable": true
+          },
+          "startsAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "assignedCustomerId": {
             "type": "string",
             "nullable": true
           }

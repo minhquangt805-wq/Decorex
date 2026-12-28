@@ -1,4 +1,8 @@
 using System.Security.Claims;
+using System.Security.Cryptography.X509Certificates;
+using System.Net;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.HttpOverrides;
 using System.Text;
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
@@ -49,6 +53,7 @@ builder.Services.ConfigureApplicationCookie(options =>
     options.Cookie.Name = "decorex.auth";
     options.Cookie.HttpOnly = true;
     options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = builder.Environment.IsProduction() ? CookieSecurePolicy.Always : CookieSecurePolicy.SameAsRequest;
     options.Events.OnValidatePrincipal = async ctx =>
     {
         // A-P0-11: Fail-closed per-request Cookie validation (mandatory sid + SecurityStamp + active UserSession)
@@ -195,6 +200,24 @@ builder.Services.AddAuthorization(options =>
 // CORS for decoupled Next.js frontend
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
     ?? new[] { "http://localhost:3000", "http://127.0.0.1:3000" };
+if (builder.Environment.IsProduction())
+{
+    var hosts = builder.Configuration["AllowedHosts"];
+    if (string.IsNullOrWhiteSpace(hosts) || hosts.Split(';', StringSplitOptions.RemoveEmptyEntries).Any(h => h.Contains('*') || string.IsNullOrWhiteSpace(h)))
+        throw new InvalidOperationException("FATAL: Production AllowedHosts must specify exact trusted hostnames.");
+    if (allowedOrigins.Length == 0 || allowedOrigins.Any(origin => !Uri.TryCreate(origin, UriKind.Absolute, out var u) || u.Scheme != Uri.UriSchemeHttps || u.AbsolutePath != "/" || !string.IsNullOrEmpty(u.Query) || !string.IsNullOrEmpty(u.Fragment) || !string.IsNullOrEmpty(u.UserInfo)))
+        throw new InvalidOperationException("FATAL: Production CORS must specify explicit HTTPS origins.");
+    builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    {
+        options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+        options.ForwardLimit = 1;
+        options.KnownIPNetworks.Clear();
+        options.KnownProxies.Clear();
+        options.KnownProxies.Add(IPAddress.Loopback);
+        options.KnownProxies.Add(IPAddress.IPv6Loopback);
+    });
+}
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("FrontendCors", policy =>
@@ -211,6 +234,7 @@ builder.Services.AddAntiforgery(options =>
     options.Cookie.Name = "decorex.csrf.secret";
     options.Cookie.HttpOnly = true;
     options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = builder.Environment.IsProduction() ? CookieSecurePolicy.Always : CookieSecurePolicy.SameAsRequest;
 });
 builder.Services.AddControllers()
     .AddJsonOptions(options =>
@@ -242,7 +266,32 @@ builder.Services.AddSwaggerGen(options =>
 });
 
 // SignalR realtime contracts & ASP.NET Core Data Protection (for MFA secret encryption at rest)
-builder.Services.AddDataProtection();
+var protection = builder.Services.AddDataProtection();
+if (builder.Environment.IsProduction())
+{
+    static string PersistentDirectory(IConfiguration config, string key)
+    {
+        var path = config[key];
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || !Directory.Exists(path))
+            throw new InvalidOperationException($"FATAL: {key} must refer to a provisioned absolute persistent directory.");
+        return Path.GetFullPath(path);
+    }
+    var keyDirectory = PersistentDirectory(builder.Configuration, "DataProtection:KeyDirectory");
+    _ = PersistentDirectory(builder.Configuration, "Storage:MediaRoot");
+    var certPath = builder.Configuration["DataProtection:CertificatePath"];
+    if (string.IsNullOrWhiteSpace(certPath) || !Path.IsPathFullyQualified(certPath) || !File.Exists(certPath))
+        throw new InvalidOperationException("FATAL: Provision a protected data-protection certificate before Production.");
+    X509Certificate2 cert;
+    try { cert = X509CertificateLoader.LoadPkcs12FromFile(certPath, builder.Configuration["DataProtection:CertificatePassword"], OperatingSystem.IsMacOS() ? X509KeyStorageFlags.DefaultKeySet : X509KeyStorageFlags.EphemeralKeySet); }
+    catch (System.Security.Cryptography.CryptographicException)
+    { throw new InvalidOperationException("FATAL: Production data-protection certificate could not be opened."); }
+    if (!cert.HasPrivateKey || cert.NotAfter.ToUniversalTime() <= DateTime.UtcNow)
+        throw new InvalidOperationException("FATAL: Production data-protection certificate must have a private key and be valid.");
+    protection.SetApplicationName("Decorex.Production")
+        .PersistKeysToFileSystem(new DirectoryInfo(keyDirectory))
+        .ProtectKeysWithCertificate(cert);
+}
+
 builder.Services.AddSingleton<ActiveHubConnectionRegistry>();
 builder.Services.AddSignalR();
 
@@ -275,6 +324,8 @@ else
 var shippingMode = builder.Configuration["Providers:ShippingMode"] ?? "LocalSimulation";
 if (string.Equals(shippingMode, "Ghn", StringComparison.OrdinalIgnoreCase))
     builder.Services.AddScoped<IShippingProvider, GhnShippingAdapter>();
+else if (string.Equals(shippingMode, "Disabled", StringComparison.OrdinalIgnoreCase))
+    builder.Services.AddScoped<IShippingProvider, DisabledShippingAdapter>();
 else
     builder.Services.AddScoped<IShippingProvider, LocalSimulationGhnAdapter>();
 
@@ -325,9 +376,14 @@ builder.Services.AddHostedService<OperationalBackgroundWorker>();
 
 var app = builder.Build();
 
+if (app.Environment.IsProduction())
+{
+    app.UseForwardedHeaders();
+    app.UseHsts();
+}
 app.UseExceptionHandler();
 
-if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger:Enabled"))
+if (!app.Environment.IsProduction() && (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger:Enabled")))
 {
     app.UseSwagger();
     app.UseSwaggerUI(c =>
@@ -340,6 +396,12 @@ if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger
 app.UseCors("FrontendCors");
 app.UseRateLimiter();
 app.UseAuthentication();
+app.Use(async (context, next) =>
+{
+    if (context.User.Identity?.IsAuthenticated == true || context.Request.Path.StartsWithSegments("/api/v1/auth"))
+        context.Response.OnStarting(() => { context.Response.Headers.CacheControl = "no-store"; return Task.CompletedTask; });
+    await next();
+});
 
 // P0 #4: Fail-closed CSRF validation for Cookie-authenticated mutating requests (POST/PUT/PATCH/DELETE)
 app.Use(async (context, next) =>

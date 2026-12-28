@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using Decorex.Api.Contracts;
 using Decorex.Api.Data;
 using Decorex.Api.Domain.Enums;
+using Decorex.Api.Shared;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -57,6 +58,11 @@ public sealed class Cluster6_ShippingExchangeReviewsTests : IAsyncLifetime
             new PlaceOrderRequest(addresses![0].Id, PreferCodForRemainingBalance: true, BuyNowItem: new BuyNowItemInput(vSmall.Id, 1))))
             .Content.ReadFromJsonAsync<OrderDetailDto>(JsonOpts);
         Assert.Equal(OrderStatus.Confirmed, order!.Status);
+        var lookup="/api/v1/orders?orderNumber="+Uri.EscapeDataString(order.OrderNumber);
+        Assert.Contains((await seller.GetFromJsonAsync<PagedResult<OrderDetailDto>>(lookup,JsonOpts))!.Items,x=>x.Id==order.Id);
+        Assert.Contains((await customer1.GetFromJsonAsync<PagedResult<OrderDetailDto>>(lookup,JsonOpts))!.Items,x=>x.Id==order.Id);
+        using(var other=await LoginAsAsync(DevelopmentDataSeeder.Customer2Email))
+            Assert.Empty((await other.GetFromJsonAsync<PagedResult<OrderDetailDto>>(lookup,JsonOpts))!.Items);
 
         // 1. Pre-handoff Address Amendment succeeds before dispatch
         var amend = await (await customer1.PostAsJsonAsync($"/api/v1/orders/{order.Id}/address-amendments",
@@ -133,10 +139,25 @@ public sealed class Cluster6_ShippingExchangeReviewsTests : IAsyncLifetime
         Assert.NotNull(dispatchedExch.ReplacementDispatchedAtUtc);
 
         // 3. Immutable Original Review + Max 1 Supplement within 90d + Media-Only Moderation & Appeal
+        var eligiblePath=$"/api/v1/reviews/product/{prod.Id}/eligible-orders";
+        var customer2=await LoginAsAsync(DevelopmentDataSeeder.Customer2Email);
+        var eligible=await customer1.GetFromJsonAsync<List<ReviewEligibleOrderDto>>(eligiblePath,JsonOpts);
+        Assert.Contains(eligible!,x=>x.OrderId==order.Id);
+        Assert.DoesNotContain((await customer2.GetFromJsonAsync<List<ReviewEligibleOrderDto>>(eligiblePath,JsonOpts))!,x=>x.OrderId==order.Id);
+        Assert.Equal(HttpStatusCode.Unauthorized,(await _guest.GetAsync(eligiblePath)).StatusCode);
         var rev = await (await customer1.PostAsJsonAsync("/api/v1/reviews",
             new CreateReviewRequest(prod.Id, order.Id, 5, "Beautiful handmade sunflowers!", false, false)))
             .Content.ReadFromJsonAsync<ProductReviewDto>(JsonOpts);
         Assert.NotNull(rev);
+        var publicReview=(await _guest.GetFromJsonAsync<PagedResult<ProductReviewDto>>($"/api/v1/reviews/product/{prod.Id}",JsonOpts))!.Items.Single(x=>x.Id==rev!.Id);
+        Assert.Null(publicReview.OrderId);
+        Assert.DoesNotContain((await customer1.GetFromJsonAsync<List<ReviewEligibleOrderDto>>(eligiblePath,JsonOpts))!,x=>x.OrderId==order.Id);
+        Assert.Contains((await customer1.GetFromJsonAsync<PagedResult<ManagedReviewDto>>("/api/v1/reviews/manage",JsonOpts))!.Items,x=>x.Id==rev.Id&&x.OrderId==order.Id);
+        Assert.DoesNotContain((await customer2.GetFromJsonAsync<PagedResult<ManagedReviewDto>>("/api/v1/reviews/manage",JsonOpts))!.Items,x=>x.Id==rev.Id);
+        Assert.Contains((await seller.GetFromJsonAsync<PagedResult<ManagedReviewDto>>("/api/v1/reviews/manage",JsonOpts))!.Items,x=>x.Id==rev.Id);
+        var reports=await Task.WhenAll(Enumerable.Range(0,3).Select(_=>customer2.PostAsJsonAsync($"/api/v1/reviews/{rev.Id}/report",new ReportReviewRequest("Synthetic QA report"))));
+        Assert.All(reports,r=>r.EnsureSuccessStatusCode());
+        Assert.Single((await seller.GetFromJsonAsync<List<ReviewReportDto>>("/api/v1/reviews/reports",JsonOpts))!,r=>r.ReviewId==rev.Id&&!r.Resolved);
 
         var supp = await (await customer1.PostAsJsonAsync($"/api/v1/reviews/{rev!.Id}/supplement",
             new AddReviewSupplementRequest("Still looks brand new after 2 weeks!")))

@@ -100,6 +100,22 @@ public interface IShippingProvider
         => Task.FromResult<ObservedCarrierStatus?>(null);
 }
 
+/// <summary>Intentional carrier hold; never reports a quote, dispatch, or lookup result.</summary>
+public sealed class DisabledShippingAdapter : IShippingProvider
+{
+    public string ProviderName => "Disabled";
+    public bool IsSimulated => false;
+    public static Shared.PrerequisiteMissingException Missing() => new(
+        "Shipping is not configured. Purchasing and dispatch remain paused.",
+        new[] { "VerifiedShippingProvider" }, "/seller/settings");
+    public Task<ShippingQuoteResult> GetQuoteAsync(ShippingQuoteRequest request, CancellationToken ct) =>
+        Task.FromException<ShippingQuoteResult>(Missing());
+    public Task<DispatchShipmentResult> CreateShipmentAsync(string parcelReference, ShippingQuoteRequest request, CancellationToken ct) =>
+        Task.FromException<DispatchShipmentResult>(Missing());
+    public Task<DispatchShipmentResult?> LookupShipmentByReferenceAsync(string parcelReference, CancellationToken ct) =>
+        Task.FromException<DispatchShipmentResult?>(Missing());
+}
+
 public sealed record SentEmailRecord(string To, string Subject, string Body, DateTimeOffset SentAtUtc, bool IsSimulated);
 
 public interface IEmailSender
@@ -383,7 +399,7 @@ public static class ProductionSafetyGuard
 
         var providerSection = config.GetSection(ProviderOptions.SectionName);
         bool ModeIs(string key, string value) => string.Equals(providerSection[key], value, StringComparison.OrdinalIgnoreCase);
-        if (!ModeIs("PaymentMode", "SePay") || !ModeIs("ShippingMode", "Ghn") || !ModeIs("EmailMode", "Smtp") ||
+        if (!ModeIs("PaymentMode", "SePay") || !(ModeIs("ShippingMode", "Ghn") || ModeIs("ShippingMode", "Disabled")) || !ModeIs("EmailMode", "Smtp") ||
             !(ModeIs("AiMode", "Disabled") || ModeIs("AiMode", CloudflareWorkersAiFreeAdapter.Mode)))
             throw new InvalidOperationException("FATAL: Production requires exact supported provider modes; simulation, unknown modes and unverified generic AI are forbidden.");
 
@@ -407,12 +423,19 @@ public static class ProductionSafetyGuard
         if (webhookSecret.Length < 24 || webhookSecret.Contains("dev-", StringComparison.OrdinalIgnoreCase) ||
             string.IsNullOrWhiteSpace(live["SePayBankAccountNumber"]) || string.IsNullOrWhiteSpace(live["SePayBankCode"]))
             throw new InvalidOperationException("FATAL: Production SePay recipient and non-development webhook secret are required.");
-        if (string.IsNullOrWhiteSpace(live["GhnApiToken"]) || string.IsNullOrWhiteSpace(live["GhnShopId"]) ||
-            !string.Equals(live["GhnBaseUrl"]?.TrimEnd('/'), "https://online-gateway.ghn.vn", StringComparison.OrdinalIgnoreCase))
+        var qrBase = live["SePayQrBaseUrl"] ?? "https://qr.sepay.vn/img";
+        if (!Uri.TryCreate(qrBase.TrimEnd('/'), UriKind.Absolute, out var qrUri) || qrUri.Scheme != Uri.UriSchemeHttps ||
+            (qrUri.Host != "qr.sepay.vn" && qrUri.Host != "vietqr.app") || qrUri.AbsolutePath != "/img" ||
+            !string.IsNullOrEmpty(qrUri.Query) || !string.IsNullOrEmpty(qrUri.Fragment) || !string.IsNullOrEmpty(qrUri.UserInfo) || !qrUri.IsDefaultPort)
+            throw new InvalidOperationException("FATAL: Production VietQR must use an explicitly supported official SePay QR endpoint.");
+        if (ModeIs("ShippingMode", "Ghn") && (string.IsNullOrWhiteSpace(live["GhnApiToken"]) || string.IsNullOrWhiteSpace(live["GhnShopId"]) ||
+            !string.Equals(live["GhnBaseUrl"]?.TrimEnd('/'), "https://online-gateway.ghn.vn", StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("FATAL: Production GHN requires explicit live endpoint, token and shop mapping.");
         if (new[] { "SmtpHost", "SmtpUsername", "SmtpPassword", "SmtpFromAddress" }.Any(k => string.IsNullOrWhiteSpace(live[k])) ||
             live["SmtpFromAddress"]!.EndsWith(".local", StringComparison.OrdinalIgnoreCase) || live.GetValue<int>("SmtpPort", 587) == 465)
             throw new InvalidOperationException("FATAL: Production SMTP requires explicit authenticated STARTTLS and a real sender address.");
+        if (!live.GetValue<bool>("SmtpIntegrationVerified"))
+            throw new InvalidOperationException("FATAL: Production SMTP sender must be smoke-verified before enabling account email flows.");
         if (ModeIs("AiMode", CloudflareWorkersAiFreeAdapter.Mode) &&
             config.GetSection(CloudflareWorkersAiOptions.SectionName).Get<CloudflareWorkersAiOptions>()?.IsReady != true)
             throw new InvalidOperationException("FATAL: Production Cloudflare AI must use explicit verified Workers Free configuration or be disabled.");

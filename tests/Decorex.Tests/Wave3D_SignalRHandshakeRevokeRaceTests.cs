@@ -148,14 +148,24 @@ public sealed class Wave3D_SignalRHandshakeRevokeRaceTests : IAsyncLifetime
             ["LiveProviders:SmtpHost"] = "smtp.synthetic.invalid",
             ["LiveProviders:SmtpUsername"] = "synthetic@example.invalid",
             ["LiveProviders:SmtpPassword"] = "synthetic-only-password",
-            ["LiveProviders:SmtpFromAddress"] = "synthetic@example.invalid"
+            ["LiveProviders:SmtpFromAddress"] = "synthetic@example.invalid",
+            ["LiveProviders:SmtpIntegrationVerified"] = "true"
         }).Build();
 
         ProductionSafetyGuard.EnforceOrThrow(prodEnv, singleInstanceConfig);
+        singleInstanceConfig["LiveProviders:SmtpIntegrationVerified"] = "false";
+        Assert.Throws<InvalidOperationException>(() => ProductionSafetyGuard.EnforceOrThrow(prodEnv, singleInstanceConfig));
+        singleInstanceConfig["LiveProviders:SmtpIntegrationVerified"] = "true";
         singleInstanceConfig["Providers:ShippingMode"] = "GhN_typo";
         Assert.Throws<InvalidOperationException>(() => ProductionSafetyGuard.EnforceOrThrow(prodEnv, singleInstanceConfig));
         singleInstanceConfig["Providers:ShippingMode"] = "Ghn";
         singleInstanceConfig["LiveProviders:GhnApiToken"] = "";
+        Assert.Throws<InvalidOperationException>(() => ProductionSafetyGuard.EnforceOrThrow(prodEnv, singleInstanceConfig));
+        singleInstanceConfig["Providers:ShippingMode"] = "Disabled";
+        singleInstanceConfig["LiveProviders:GhnShopId"] = "";
+        singleInstanceConfig["LiveProviders:GhnBaseUrl"] = "";
+        ProductionSafetyGuard.EnforceOrThrow(prodEnv, singleInstanceConfig);
+        singleInstanceConfig["Providers:ShippingMode"] = "LocalSimulation";
         Assert.Throws<InvalidOperationException>(() => ProductionSafetyGuard.EnforceOrThrow(prodEnv, singleInstanceConfig));
 
     }

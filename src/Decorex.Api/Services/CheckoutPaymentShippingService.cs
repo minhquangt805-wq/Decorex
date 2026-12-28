@@ -576,7 +576,7 @@ public sealed class CheckoutPaymentShippingService
         return ToOrderDto(order);
     }
 
-    public async Task<PagedResult<OrderDetailDto>> ListOrdersAsync(string userId, string role, OrderStatus? status, int page, int pageSize, CancellationToken ct)
+    public async Task<PagedResult<OrderDetailDto>> ListOrdersAsync(string userId, string role, OrderStatus? status, int page, int pageSize, CancellationToken ct, string? orderNumber = null)
     {
         if (role != AppRoles.Seller && role != AppRoles.Customer)
         {
@@ -598,6 +598,12 @@ public sealed class CheckoutPaymentShippingService
             q = q.Where(o => o.Status == status.Value);
         }
 
+        var needle = orderNumber?.Trim().ToUpperInvariant();
+        if (!string.IsNullOrEmpty(needle))
+        {
+            if (needle.Length > 100) throw new DomainException("INVALID_ORDER_SEARCH","Order number search is too long.");
+            q = q.Where(o=>o.OrderNumber.ToUpper().Contains(needle));
+        }
         var total = await q.CountAsync(ct);
         var list = await q.OrderByDescending(o => o.CreatedAtUtc).Skip((p - 1) * ps).Take(ps).ToListAsync(ct);
         return PaginationHelper.Create(list.Select(o => ToOrderDto(o, role == AppRoles.Seller)).ToList(), p, ps, total);
@@ -615,6 +621,49 @@ public sealed class CheckoutPaymentShippingService
             throw new UnauthorizedAccessException("Cannot access another customer's order.");
         }
         return ToOrderDto(order, role == AppRoles.Seller);
+    }
+
+    public async Task<PaymentInstructionsDto> GetPaymentInstructionsAsync(Guid orderId, Guid obligationId, string customerId, CancellationToken ct)
+    {
+        var order = await _db.Orders.AsNoTracking().SingleOrDefaultAsync(o => o.Id == orderId && o.CustomerId == customerId, ct)
+            ?? throw new KeyNotFoundException("Order not found.");
+        var obligation = await _db.PaymentObligations.AsNoTracking().SingleOrDefaultAsync(o => o.Id == obligationId && o.OrderId == orderId, ct)
+            ?? throw new KeyNotFoundException("Payment obligation not found.");
+        var remaining = obligation.AmountVnd - obligation.PaidAmountVnd;
+        if (order.Status is OrderStatus.Cancelled or OrderStatus.Completed || remaining <= 0 ||
+            obligation.IsEstimateOnly || obligation.Type is ObligationType.CodBalance or ObligationType.PendingEstimateShipping ||
+            obligation.Status is not (ObligationStatus.Pending or ObligationStatus.PartiallyPaid) ||
+            obligation.ExpiresAtUtc <= DateTimeOffset.UtcNow || string.IsNullOrWhiteSpace(obligation.QrCodePayload))
+            throw new DomainException("PAYMENT_NOT_PAYABLE", "This payment is settled, expired, not online, or not yet payable.", StatusCodes.Status409Conflict);
+        var settings = await _db.StoreSettings.AsNoTracking().FirstOrDefaultAsync(ct);
+        if (settings is null || !settings.PaymentProviderVerified ||
+            !string.Equals(settings.PaymentProviderMode, _paymentProvider.IsSimulated ? "LocalSimulation" : "SePay", StringComparison.OrdinalIgnoreCase) ||
+            (!_paymentProvider.IsSimulated && !_configuration.GetValue<bool>("LiveProviders:SePayIntegrationVerified")))
+            throw new PrerequisiteMissingException("Payment provider is not verified.", new[] { "VerifiedPaymentProvider" }, "/account/orders");
+
+        var qr = await _paymentProvider.CreateQrIntentAsync(obligation.PaymentReference, remaining, ct);
+        if (qr.AmountVnd != remaining || qr.PaymentReference != obligation.PaymentReference || qr.IsSimulated != _paymentProvider.IsSimulated)
+            throw new ExternalProviderException(_paymentProvider.ProviderName, "Payment instructions do not match the remaining obligation.");
+        if (!qr.IsSimulated)
+        {
+            static bool AuthorizedQr(string value, out Uri? uri)
+            {
+                return Uri.TryCreate(value, UriKind.Absolute, out uri) && uri.Scheme == Uri.UriSchemeHttps &&
+                    (uri.Host == "qr.sepay.vn" || uri.Host == "vietqr.app") && uri.AbsolutePath == "/img" &&
+                    string.IsNullOrEmpty(uri.UserInfo) && uri.IsDefaultPort;
+            }
+            if (!AuthorizedQr(obligation.QrCodePayload, out var original) || !AuthorizedQr(qr.QrCodePayload, out var fresh))
+                throw new ExternalProviderException(_paymentProvider.ProviderName, "Unrecognized VietQR endpoint. Do not transfer.");
+            var a = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(original!.Query);
+            var b = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(fresh!.Query);
+            if (!a.TryGetValue("acc", out var oldAcc) || !b.TryGetValue("acc", out var newAcc) || !oldAcc.Equals(newAcc) ||
+                !a.TryGetValue("bank", out var oldBank) || !b.TryGetValue("bank", out var newBank) ||
+                !string.Equals(oldBank.ToString(), newBank.ToString(), StringComparison.OrdinalIgnoreCase) ||
+                !b.TryGetValue("des", out var reference) || reference.ToString() != obligation.PaymentReference ||
+                !b.TryGetValue("amount", out var amount) || !long.TryParse(amount.ToString(), out var parsed) || parsed != remaining)
+                throw new DomainException("PAYMENT_DESTINATION_CHANGED", "The bank destination or amount changed. Contact the store for reconciliation; do not transfer.", StatusCodes.Status409Conflict);
+        }
+        return new PaymentInstructionsDto(orderId, obligationId, qr.ProviderName, qr.IsSimulated, qr.PaymentReference, remaining, qr.QrCodePayload, obligation.ExpiresAtUtc);
     }
 
     // --- SePay Webhook (Idempotent + Allocation + Unmatched Preservation) ---
@@ -1302,6 +1351,7 @@ public sealed class CheckoutPaymentShippingService
     // --- Shipping Dispatch (GHN / Manual), Durable Parcel Intent, Reconcile, Q08 Variance, Delivery & COD ---
     public async Task<ShipmentDto> DispatchShipmentAsync(Guid shipmentId, string sellerId, DispatchShipmentRequest req, CancellationToken ct)
     {
+        if (_shippingProvider is DisabledShippingAdapter) throw DisabledShippingAdapter.Missing();
         var shipmentRef = await _db.Shipments.AsNoTracking().FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
             ?? throw new KeyNotFoundException("Shipment not found.");
 
@@ -1508,6 +1558,7 @@ public sealed class CheckoutPaymentShippingService
 
     public async Task<ShipmentDto> ReconcileUnknownShipmentDispatchAsync(Guid shipmentId, string sellerId, CancellationToken ct)
     {
+        if (_shippingProvider is DisabledShippingAdapter) throw DisabledShippingAdapter.Missing();
         var snapshot = await _db.Shipments.AsNoTracking().FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
             ?? throw new KeyNotFoundException("Shipment not found.");
 
@@ -2601,7 +2652,7 @@ public sealed class CheckoutPaymentShippingService
             missing.Add("StoreActive");
         if (s is null || !s.PaymentProviderVerified || !string.Equals(s.PaymentProviderMode, _paymentProvider.IsSimulated ? "LocalSimulation" : "SePay", StringComparison.OrdinalIgnoreCase) || (!_paymentProvider.IsSimulated && !_configuration.GetValue<bool>("LiveProviders:SePayIntegrationVerified")))
             missing.Add("VerifiedPaymentProvider");
-        if (s is null || !s.ShippingProviderVerified || !string.Equals(s.ShippingProviderMode, _shippingProvider.IsSimulated ? "LocalSimulation" : "Ghn", StringComparison.OrdinalIgnoreCase) || (!_shippingProvider.IsSimulated && !_configuration.GetValue<bool>("LiveProviders:GhnIntegrationVerified")))
+        if (_shippingProvider is DisabledShippingAdapter || s is null || !s.ShippingProviderVerified || !string.Equals(s.ShippingProviderMode, _shippingProvider.IsSimulated ? "LocalSimulation" : "Ghn", StringComparison.OrdinalIgnoreCase) || (!_shippingProvider.IsSimulated && !_configuration.GetValue<bool>("LiveProviders:GhnIntegrationVerified")))
             missing.Add("VerifiedShippingProvider");
 
         if (missing.Count > 0)
@@ -2679,7 +2730,8 @@ public sealed class CheckoutPaymentShippingService
                 .FirstOrDefaultAsync(c => c.CustomerId == customerId, ct);
 
             var requested = selectedCartItemIds?.Distinct().ToArray();
-            var chosen = cart?.Items.Where(i => requested is not { Length: > 0 } || requested.Contains(i.Id)).ToList() ?? [];
+            // Null preserves legacy whole-cart checkout. An explicitly empty selection means NO catalog cart lines.
+            var chosen = cart?.Items.Where(i => requested is null || requested.Contains(i.Id)).ToList() ?? [];
             if (requested is { Length: > 0 } && chosen.Count != requested.Length)
                 throw new DomainException("SELECTED_CART_ITEMS_NOT_FOUND", "A selected cart item is missing or is not in your cart. Refresh and select again.", StatusCodes.Status409Conflict);
 
@@ -3002,7 +3054,8 @@ public sealed class CheckoutPaymentShippingService
         var items = cart.Items.Select(i => new CartItemDto(
             i.Id, i.VariantId, i.Variant.Sku, i.Variant.Product.NameVi, i.Variant.Product.NameEn,
             i.Quantity, i.Variant.PriceVnd, i.Variant.PriceVnd * i.Quantity,
-            CartRules.IsVisibleCatalogVariant(i.Variant) ? i.Variant.ComputeAvailability() : ProductAvailabilityStatus.Unavailable)).ToList();
+            CartRules.IsVisibleCatalogVariant(i.Variant) ? i.Variant.ComputeAvailability() : ProductAvailabilityStatus.Unavailable,
+            CartRules.IsVisibleCatalogVariant(i.Variant) ? Math.Min(100, i.Variant.AvailableQty + (i.Variant.AllowBackorder ? Math.Max(0, i.Variant.BackorderCapacityLimit - i.Variant.BackorderUsedQty) : 0)) : 0)).ToList();
         var mixed = items.Select(x => x.AvailabilityStatus).Distinct().Count() > 1;
         return new CartDto(cart.Id, items, items.Sum(x => x.LineSubtotalVnd), mixed);
     }
@@ -3029,7 +3082,7 @@ public sealed class CheckoutPaymentShippingService
             o.Obligations.Where(ob => ob.Type == ObligationType.PendingEstimateShipping && ob.Status == ObligationStatus.AwaitingCustomerApproval).Select(ob => (long?)ob.AmountVnd).FirstOrDefault());
 
     private static AfterSalesCaseDto ToCaseDto(AfterSalesCase c) =>
-        new(c.Id, c.OrderId, c.OpenedByUserId, c.Type, c.Status, c.Reason, c.InspectionPassed, c.StockRestored, c.ResolutionNotes, c.CreatedAtUtc, c.OrderItemId, c.AffectedQty);
+        new(c.Id, c.OrderId, c.OpenedByUserId, c.Type, c.Status, c.Reason, c.InspectionPassed, c.StockRestored, c.ResolutionNotes, c.CreatedAtUtc, c.OrderItemId, c.AffectedQty, c.ProposedNewDeadline, c.CustomerAcceptedDelay);
 
     // PostgreSQL timestamptz stores microsecond precision, while .NET may generate
     // 100-nanosecond ticks (notably on Linux). Return the persisted precision even

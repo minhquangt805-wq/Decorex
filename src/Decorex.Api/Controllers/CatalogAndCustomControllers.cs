@@ -73,6 +73,11 @@ public sealed class CatalogController : ControllerBase
             occasions, recipients, colors, sizes, minPriceVnd, maxPriceVnd, availability, showroomStock));
     }
 
+    [HttpGet("best-sellers")]
+    [AllowAnonymous]
+    public async Task<ActionResult<IReadOnlyList<BestSellerDto>>> GetBestSellers(CancellationToken ct) =>
+        Ok(await _service.GetBestSellersAsync(ct));
+
     [HttpGet("products/{slug}")]
     [AllowAnonymous]
     public async Task<ActionResult<ProductDetailDto>> GetProductBySlug(string slug, CancellationToken ct)
@@ -106,6 +111,16 @@ public sealed class CatalogController : ControllerBase
         var sellerId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
         return Ok(await _service.UpdateProductTagsAsync(productId, sellerId, req, ct));
     }
+
+    [HttpGet("products/{productId:guid}/variants/manage")]
+    [Authorize(Policy = AppPolicies.SellerOnly)]
+    public async Task<ActionResult<IReadOnlyList<VariantManagementDto>>> ManageVariants(Guid productId, CancellationToken ct) =>
+        Ok(await _service.ListVariantManagementAsync(productId, ct));
+
+    [HttpPut("variants/{variantId:guid}")]
+    [Authorize(Policy = AppPolicies.SellerOnly)]
+    public async Task<ActionResult<VariantManagementDto>> UpdateVariant(Guid variantId, [FromBody] UpdateVariantManagementRequest req, CancellationToken ct) =>
+        Ok(await _service.UpdateVariantManagementAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!, variantId, req, ct));
 
     [HttpPatch("variants/{variantId:guid}/inventory")]
     [Authorize(Policy = AppPolicies.SellerOnly)]

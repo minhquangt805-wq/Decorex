@@ -300,8 +300,14 @@ public sealed class StoreConfigController : ControllerBase
 
     [HttpGet("store/settings")]
     [AllowAnonymous]
-    public async Task<ActionResult<StoreSettingsDto>> GetSettings(CancellationToken ct) =>
-        Ok(await _service.GetStoreSettingsAsync(ct));
+    public async Task<ActionResult<StoreSettingsDto>> GetSettings(CancellationToken ct)
+    {
+        var settings = await _service.GetStoreSettingsAsync(ct);
+        // The pickup address is operational/internal, distinct from explicitly public contact information.
+        if (!User.IsInRole(AppRoles.Seller) && !User.IsInRole(AppRoles.Owner))
+            settings = settings with { PickupAddressLine = null, PickupProvinceCode = null, PickupWardCode = null };
+        return Ok(settings);
+    }
 
     [HttpPut("store/settings")]
     [Authorize(Policy = AppPolicies.SellerOnly)]

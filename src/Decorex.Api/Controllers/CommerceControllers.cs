@@ -65,13 +65,14 @@ public sealed class CheckoutAndOrdersController : ControllerBase
     [Authorize(Policy = AppPolicies.SellerOrCustomer)]
     public async Task<ActionResult<PagedResult<OrderDetailDto>>> ListOrders(
         [FromQuery] OrderStatus? status,
+        [FromQuery] string? orderNumber = null,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
         CancellationToken ct = default)
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
         var role = User.IsInRole(AppRoles.Seller) ? AppRoles.Seller : AppRoles.Customer;
-        return Ok(await _service.ListOrdersAsync(userId, role, status, page, pageSize, ct));
+        return Ok(await _service.ListOrdersAsync(userId, role, status, page, pageSize, ct, orderNumber));
     }
 
     [HttpGet("orders/{orderId:guid}")]
@@ -82,6 +83,12 @@ public sealed class CheckoutAndOrdersController : ControllerBase
         var role = User.IsInRole(AppRoles.Seller) ? AppRoles.Seller : AppRoles.Customer;
         return Ok(await _service.GetOrderAsync(orderId, userId, role, ct));
     }
+
+    [HttpGet("orders/{orderId:guid}/obligations/{obligationId:guid}/payment-instructions")]
+    [Authorize(Policy = AppPolicies.CustomerOnly)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<PaymentInstructionsDto>> PaymentInstructions(Guid orderId, Guid obligationId, CancellationToken ct) =>
+        Ok(await _service.GetPaymentInstructionsAsync(orderId, obligationId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, ct));
 
     [HttpPost("orders/{orderId:guid}/shipping-adjustments")]
     [Authorize(Policy = AppPolicies.SellerOnly)]

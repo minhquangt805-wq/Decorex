@@ -129,7 +129,8 @@ public sealed record SellerInvitationSummaryDto(
 public sealed record AcceptSellerInvitationRequest(
     [Required, EmailAddress] string Email,
     [Required] string Token,
-    [Required, MinLength(8)] string Password);
+    [Required, MinLength(8)] string Password,
+    bool IssueCookie = false);
 
 public sealed record SellerAccountSummaryDto(
     string Id,
@@ -137,7 +138,8 @@ public sealed record SellerAccountSummaryDto(
     string FullName,
     bool IsActive,
     bool OnboardingCompleted,
-    DateTimeOffset CreatedAtUtc);
+    DateTimeOffset CreatedAtUtc,
+    bool CanManageProviderIntegrations = false);
 
 // --- Store Settings & Onboarding ---
 public sealed record StoreSettingsDto(
@@ -222,7 +224,8 @@ public sealed record UpdateStoreSettingsRequest(
     DepositCalculationMode? CatalogDepositMode = null,
     [Range(0, 50_000_000)] long? DefaultCatalogDepositFixedVnd = null,
     DepositCalculationMode? MadeToOrderDepositMode = null,
-    [Range(0, 50_000_000)] long? MadeToOrderDepositFixedVnd = null);
+    [Range(0, 50_000_000)] long? MadeToOrderDepositFixedVnd = null,
+    int? ExpectedSettingsVersion = null);
 
 public sealed record OnboardingChecklistDto(
     string Role,

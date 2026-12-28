@@ -7,10 +7,18 @@ This branch contains the approved Noël UI and reviewed backend. It is **not a h
 - Docker Desktop/Engine with Compose v2 running. The dedicated PostgreSQL 16 container binds only to **127.0.0.1:55441**, and first startup downloads the official Postgres image if it is not already present.
 - Your local machine needs ports 5099 and 3092 free. No npm install is needed for the bundled HTML UI.
 
-## First launch — three terminals
+## Recommended first launch — one terminal
+
+Use a NEW clone directory and a fresh dedicated demo database/volume. If an earlier demo is running, stop its API/UI and the old Compose project with `docker compose -p decorex-noel-handoff -f handoff/compose.yml stop` (no volume deletion). This release uses the new Compose project `decorex-noel-ready-handoff` to preserve the old test data. Never reuse its database without the corresponding local runtime marker; the launcher intentionally refuses unknown existing databases.
+
+From a fresh clone run `python3 handoff/run-local.py` (Windows: `py -3 handoff/run-local.py`). Keep this terminal open; it supervises PostgreSQL setup, API readiness, synthetic catalog import if empty, and UI. Open the printed loopback URL. Ctrl+C stops its API/UI while retaining the DB.
+
+Set `DECOREX_CHROMIUM_PATH` and add `--smoke` for the read-only browser smoke; `--verify-full` additionally runs synthetic-only mutating browser regression on the guarded handoff database. Use `--existing-postgres` only for documented isolated PG 55440/15199/13092. No provider credentials or production launch.
+
+## Alternative first launch — three terminals
 Clone:
 ```bash
-git clone --branch feat/noel-catalog-test-handover --single-branch https://github.com/minhquangt805-wq/Decorex.git
+git clone --branch feat/noel-ready-test-handover --single-branch https://github.com/minhquangt805-wq/Decorex.git
 cd Decorex
 docker compose -f handoff/compose.yml up -d --wait
 ```

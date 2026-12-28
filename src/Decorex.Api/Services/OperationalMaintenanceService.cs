@@ -329,6 +329,10 @@ public sealed class OperationalMaintenanceService
         // Re-read AFTER acquiring locks
         var txRecord = await _db.PaymentTransactions.FirstOrDefaultAsync(t => t.Id == transactionId, ct)
             ?? throw new KeyNotFoundException("Payment transaction not found.");
+        if (_env.IsProduction() && txRecord.IsSimulated)
+            throw new DomainException("SIMULATED_PAYMENT_FORBIDDEN", "A simulated transaction cannot be reconciled to a production order.", StatusCodes.Status409Conflict);
+        if (_env.IsProduction() && string.IsNullOrWhiteSpace(req.Notes))
+            throw new DomainException("RECONCILIATION_EVIDENCE_REQUIRED", "Record the verified transfer evidence before reconciliation.");
         if (txRecord.Status != PaymentTransactionStatus.Unmatched)
         {
             throw new DomainException("ALREADY_RECONCILED", "This payment transaction is not in Unmatched status.", StatusCodes.Status409Conflict);
@@ -935,7 +939,7 @@ public sealed class OperationalMaintenanceService
                 var body = string.IsNullOrWhiteSpace(item.BodyText) ? $"Event {item.EventType} recorded." : item.BodyText;
                 if (otpPayload is not null)
                     body = $"Your six-digit verification code is: {_otpDeliveryProtector.Unprotect(otpPayload.ProtectedCode)}. Do not share this code.";
-                if (invitationSecret is not null) body = $"Invitation token: {_inviteDeliveryProtector.Unprotect(invitationSecret)}. Do not share it.";
+                if (invitationSecret is not null) body = $"Bạn được mời làm người bán Decorex. Mở website của cửa hàng, chọn Đăng nhập > Đã được mời làm người bán, nhập email nhận thư và mã mời: {_inviteDeliveryProtector.Unprotect(invitationSecret)}. Mã có hạn 24 giờ, chỉ dùng một lần. Không chia sẻ mã.";
                 if (resetSecret is not null) body = $"Password reset token: {_passwordResetProtector.Unprotect(resetSecret)}. Do not share it.";
                 await _email.SendAsync(targetEmail, subject, body, ct);
 
@@ -1238,7 +1242,8 @@ public sealed class OperationalMaintenanceService
             if (isReferenced) continue;
 
             _db.PrivateMediaAssets.Remove(asset);
-            var fullPath = Path.Combine(_env.ContentRootPath, "private-media", asset.StorageKey);
+            var mediaRoot = _configuration["Storage:MediaRoot"] is { Length: > 0 } root ? Path.GetFullPath(root) : Path.Combine(_env.ContentRootPath, "private-media");
+            var fullPath = Path.Combine(mediaRoot, asset.StorageKey);
             filesToDelete.Add(fullPath);
             deleted++;
         }

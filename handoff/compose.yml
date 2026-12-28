@@ -1,4 +1,4 @@
-name: decorex-noel-handoff
+name: decorex-noel-ready-handoff
 services:
   postgres:
     image: postgres:16-alpine
