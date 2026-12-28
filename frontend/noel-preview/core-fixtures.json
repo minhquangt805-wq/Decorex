@@ -1,0 +1,60 @@
+{
+  "_meta": {
+    "label": "PROTOTYPE_FIXTURES_ONLY_NOT_REAL_COMMERCIAL_DATA",
+    "generatedFromCommit": "edc854c",
+    "branch": "feat/full-core-decorex",
+    "openApiPaths": 142,
+    "openApiSchemas": 188
+  },
+  "localityMeta": {
+    "datasetVersion": "2026.12-mof-qh16-v1",
+    "recordsSha256": "927e467498a2af2f490fd97cda90f7ccdd4482b8fbd5b18a435b0aef1fa450fa",
+    "provinceCount": 34,
+    "wardCount": 3321
+  },
+  "registrationPolicies": [
+    { "slug": "privacy-policy", "versionNumber": 1, "titleVi": "Chính Sách Bảo Mật Thông Tin", "titleEn": "Privacy Policy" },
+    { "slug": "terms-of-service", "versionNumber": 1, "titleVi": "Điều Khoản Sử Dụng", "titleEn": "Terms of Service" }
+  ],
+  "catalogFacetsSample": {
+    "categories": [
+      { "code": "wool-bouquets", "nameVi": "Hoa Len Thủ Công", "nameEn": "Handmade Wool Bouquets", "productCount": 2 }
+    ],
+    "occasions": [
+      { "code": "graduation", "nameVi": "Tốt Nghiệp", "nameEn": "Graduation", "productCount": 1 },
+      { "code": "birthday", "nameVi": "Sinh Nhật", "nameEn": "Birthday", "productCount": 3 },
+      { "code": "valentine", "nameVi": "Lễ Tình Nhân", "nameEn": "Valentine", "productCount": 1 }
+    ],
+    "recipients": [
+      { "code": "partner", "nameVi": "Người Yêu", "nameEn": "Partner", "productCount": 2 },
+      { "code": "friend", "nameVi": "Bạn Bè", "nameEn": "Friend", "productCount": 2 },
+      { "code": "family", "nameVi": "Gia Đình", "nameEn": "Family", "productCount": 2 }
+    ],
+    "colors": [
+      { "code": "yellow", "nameVi": "Vàng", "nameEn": "Yellow", "productCount": 1 },
+      { "code": "cream", "nameVi": "Kem", "nameEn": "Cream", "productCount": 1 },
+      { "code": "red", "nameVi": "Đỏ", "nameEn": "Red", "productCount": 1 }
+    ],
+    "sizes": [
+      { "code": "S", "nameVi": "Nhỏ", "nameEn": "Small", "productCount": 1 },
+      { "code": "M", "nameVi": "Vừa", "nameEn": "Medium", "productCount": 2 },
+      { "code": "L", "nameVi": "Lớn", "nameEn": "Large", "productCount": 1 }
+    ],
+    "availabilities": ["CustomDesign", "InStock", "MadeToOrder"],
+    "minPriceVnd": 280000,
+    "maxPriceVnd": 600000
+  },
+  "suggestedVoucherComboSample": {
+    "suggestedVoucherCodes": ["WELCOME30K", "LBW-2026W52-R1-CUST", "FREESHIP20K"],
+    "productDiscountVnd": 45000,
+    "shippingDiscountVnd": 20000,
+    "totalSavingsVnd": 65000
+  },
+  "leaderboardV2PublicSample": [
+    { "rankPosition": 1, "isOptedOut": true, "displayName": null, "avatarUrl": null, "clampedSpendVnd": null, "tierCode": "SILVER" },
+    { "rankPosition": 2, "isOptedOut": false, "displayName": "WoolKing", "avatarUrl": null, "clampedSpendVnd": 1250000, "tierCode": "SILVER" }
+  ],
+  "sellerActionCenterQueueSample": [
+    { "category": "LowStock", "resourceType": "ProductVariant", "title": "Low stock: ROS-TUL-01 (2 available)", "urgency": "Normal", "targetRoute": "/seller/catalog" }
+  ]
+}

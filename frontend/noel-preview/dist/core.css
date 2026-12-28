@@ -1,0 +1,397 @@
+/* Noël core adaptation: retain original scenes, textile palette and typography. */
+.core-catalog-toolbar{display:flex;gap:2rem;align-items:center;justify-content:space-between;border-block:1px solid #c8aa72;padding:1rem 0;margin:0 0 2rem}.core-catalog-toolbar form{display:flex;align-items:center;max-width:420px;flex:1;gap:12px}.core-catalog-toolbar input,.core-catalog-toolbar select{max-width:100%;border:0;border-bottom:1px solid #ac915f;background:transparent;color:inherit;font:inherit;padding:10px 4px;outline-offset:4px;min-width:0}.core-catalog-toolbar input{flex:1}.core-catalog-toolbar button{border:0;background:transparent;color:inherit;cursor:pointer}.core-catalog-toolbar svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.5}.core-catalog-toolbar label{display:flex;align-items:center;gap:10px;white-space:nowrap}.core-catalog-grid{display:grid;grid-template-columns:245px minmax(0,1fr);gap:2rem;padding-bottom:5rem}.core-filter{min-width:0;border:1px solid #ba9f6e66;background:#faf2dfed;padding:1.25rem;color:#2c3c2e;border-radius:3px;align-self:start}.core-filter-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:1rem;border-bottom:1px solid #b5a27d66}.core-filter-head b{font-family:Georgia,serif;font-size:1.45rem}.core-filter details{border-bottom:1px solid #b5a27d44;padding:13px 0}.core-filter summary{cursor:pointer;font-weight:600;font-size:.9rem}.core-filter summary span{float:right;color:#9d7341;font-size:.75rem}.core-options{display:grid;gap:9px;padding-top:15px}.core-opt{display:flex;align-items:center;gap:9px;font-size:.82rem;cursor:pointer}.core-opt input,.core-policy-list input,.core-cart-row input{accent-color:#762c36;flex:none;width:16px;height:16px}.core-opt span{display:flex;align-items:center;gap:6px;flex:1;overflow-wrap:anywhere}.core-opt small{color:#766851}.core-opt.checked{font-weight:600;color:#7b3038}.core-range{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding-top:12px}.core-range label{font-size:.75rem;min-width:0}.core-range input{width:100%;box-sizing:border-box;background:transparent;border:1px solid #bfab84;padding:8px 4px;margin-top:6px;font-size:.77rem;color:inherit}.core-result-meta{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}.core-active{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 20px}.core-active-chip{font-size:.78rem;border:1px solid #b89c65;color:#7d3542;background:#fcf3dd;padding:7px 10px;border-radius:2px;cursor:pointer}.core-result-grid.product-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px;align-items:start}.core-result-grid .product{position:relative;transform:none!important;margin:0!important;min-width:0}.core-result-grid .product-img{aspect-ratio:4/5}.core-result-grid .product-body{position:relative;padding-right:30px}.core-heart{position:absolute;right:6px;top:6px;width:39px;height:39px;border-radius:100%;border:1px solid #b9a36d;background:#fff5e4;color:#762f38;font-size:1.35rem;cursor:pointer;z-index:2;transition:transform .2s}.core-heart:hover{transform:scale(1.08)}.core-heart.saved{background:#862d39;color:#fff5e4}.item-row .core-heart{position:relative;right:auto;top:auto;flex:none}.core-mobile-filter{display:none!important}.core-thumbs{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-top:12px}.core-thumbs button{background:none;color:inherit;border:1px solid #ac915f;padding:5px;cursor:pointer;display:grid;gap:6px;text-align:left}.core-thumbs button.active{border:2px solid #8c3940}.core-thumbs img{width:100%;height:90px;object-fit:cover}.core-thumbs small{font-size:.69rem;padding:2px}.core-crop>img,.core-crop-img{transform:scale(1.55)}.core-detail .detail-image{position:relative}.core-detail .detail-image .core-heart{left:14px;right:auto;top:14px}.core-label-row{display:flex;gap:12px;align-items:center}.core-variant-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.core-variant-list button{display:flex;gap:9px;align-items:center;padding:13px 10px;background:transparent;color:inherit;border:1px solid #bfab84;text-align:left;cursor:pointer}.core-variant-list button.active{border:2px solid #a23d46;background:#f8e5c9;color:#384c37}.core-variant-list small{display:block;font-size:.7rem;line-height:1.5}.swatch{display:inline-block;flex:none;width:17px;height:17px;border-radius:50%;background:var(--sw);border:1px solid #6d6a6455}.core-stock-note{display:flex;flex-wrap:wrap;gap:14px;font-size:.8rem;margin:1rem 0}.core-stock-note b{color:#8e3841}.core-detail-note{border-bottom:1px solid #c4ad78;padding:12px 0;cursor:pointer}.core-address-fields{display:grid;grid-template-columns:1fr 1fr;gap:14px}.core-full{grid-column:1/-1}.core-error{font-size:.8rem;color:#a13439}.core-chat-log{display:flex;flex-direction:column;gap:10px;max-height:360px;overflow:auto;padding:1rem 0}.core-policy-list{padding:1rem 0;border-block:1px solid #aaa5;margin-bottom:1rem}.core-cart-row label{flex:none}.core-cart-row .item-copy small{display:block}.core-leaderboard{max-width:950px;padding:20px}.core-local-badge{color:#fff6de;font-size:10px}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+@media(max-width:1100px){.core-result-grid.product-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.core-catalog-grid{grid-template-columns:220px minmax(0,1fr);gap:1.25rem}}
+@media(max-width:700px){.core-catalog-toolbar{gap:10px;flex-wrap:wrap}.core-catalog-toolbar form{flex-basis:100%;max-width:100%}.core-catalog-grid{display:block}.core-filter{display:none;margin-bottom:1rem}.core-filter.mobile-open{display:block}.core-mobile-filter{display:inline-flex!important}.core-result-grid.product-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.core-result-grid .product-body{padding-right:20px}.core-heart{width:32px;height:32px;right:0}.core-variant-list{grid-template-columns:1fr}.core-address-fields{grid-template-columns:1fr}.core-full{grid-column:auto}.core-leaderboard{grid-column:1!important}.core-thumbs img{height:62px}.core-catalog-toolbar label{flex:1;justify-content:space-between}}
+
+.core-thumbs button{overflow:hidden}.core-variant-list button.active small{color:#614a36!important}.core-stock-note b{color:#f3ce90!important}.core-catalog-toolbar input::placeholder{color:#e0d1b4;opacity:.9}
+.core-table-wrap{overflow-x:auto;max-width:100%;margin:16px 0}.core-table{width:100%;border-collapse:collapse;min-width:500px;font-size:.86rem}.core-table th,.core-table td{text-align:left;padding:14px 10px;border-bottom:1px solid #ba9f6e44;vertical-align:middle}.core-table th{font-size:.75rem;text-transform:uppercase;font-weight:600;color:#d5a95f;letter-spacing:.06em}.core-work-form{border-top:1px solid #bc9f6677;padding-top:20px;margin-top:20px}.core-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.core-work-form[hidden]{display:none!important}.core-form-grid .field{min-width:0}@media(max-width:700px){.core-form-grid{grid-template-columns:1fr}.core-table{font-size:.78rem}}
+.live-error{color:#ffd4ca;font-size:.86rem;overflow-wrap:anywhere}.live-notice{border-left:2px solid #d5a95f;padding-left:10px}.core-catalog .live-notice{margin-top:12px}.live-error:empty{display:none}
+
+/* Noël catalogue: a single festive, restrained filter atelier */
+.core-catalog-toolbar{border:0;border-bottom:1px solid #c5a56870;margin-bottom:1.5rem;padding:.5rem 0 .85rem}
+.core-catalog-toolbar form{max-width:100%;width:100%;gap:14px}
+.core-catalog-toolbar input{border:0;min-height:44px}
+.core-catalog-grid{grid-template-columns:270px minmax(0,1fr);gap:2.3rem}
+.core-catalog .core-filter{position:relative;padding:0;border:1px solid #bca266;border-radius:13px 13px 5px 5px;background:#f9f0dd;color:#263f32;box-shadow:0 14px 42px #0d221f35;overflow:hidden;isolation:isolate}
+.noel-filter-banner{position:relative;overflow:hidden;text-align:center;padding:22px 12px 20px;background:radial-gradient(ellipse at 50% 0,#50664a 0,transparent 77%),repeating-linear-gradient(130deg,#eac47808 0px,#eac47808 1px,transparent 1px,transparent 5px),#233d32;color:#f8e9c5;border-bottom:3px double #d0b578}
+.noel-filter-banner:before,.noel-filter-banner:after{content:"";position:absolute;top:12px;width:45px;height:45px;border:1px solid #c7a55e60;border-radius:50%;pointer-events:none}
+.noel-filter-banner:before{left:-24px}.noel-filter-banner:after{right:-24px}
+.noel-filter-ornament{margin:0 auto 8px;color:#efd19a;font-size:23px;line-height:1;text-shadow:0 0 12px #eed58b70}
+.noel-filter-banner>span{font-size:8px;letter-spacing:.14em;font-weight:600;display:block;color:#e9c98a}
+.noel-filter-banner h2{font-family:"Playfair Display",Georgia,serif!important;font-weight:500;font-size:25px;line-height:1.15;color:#fff3dc!important;margin:7px 0}
+.noel-filter-banner p{margin:0;color:#e9dfc5;font-family:Lora,Georgia,serif;font-style:italic;font-size:11px}
+.noel-filter-body{padding:17px 16px 19px;background:repeating-linear-gradient(135deg,#a87a4104 0px,#a87a4104 1px,transparent 1px,transparent 7px)}
+.core-catalog .core-filter-head{align-items:center;padding-bottom:14px;border-bottom:1px solid #c5b38b}
+.core-catalog .core-filter-head b{display:flex;gap:7px;align-items:center;font-family:"Playfair Display",Georgia,serif;font-weight:500;font-size:21px}
+.core-catalog .core-filter-head small{font-family:inherit;display:grid;place-items:center;font-size:12px;min-width:20px;height:20px;border-radius:20px;background:#7d333b;color:#fff1d7}
+.core-catalog .core-filter-head .textlink{font-size:11px;color:#8b3e44;text-decoration:underline;text-underline-offset:3px}
+.noel-filter-sort{padding:13px 0 11px;border-bottom:1px solid #c5b38b}
+.noel-filter-sort label{font-size:11px;font-weight:600;color:#665b43;display:block}
+.noel-filter-sort select{appearance:none;display:block;width:100%;font:inherit;font-size:13px;color:#314a38;background:linear-gradient(45deg,transparent 50%,#a58747 50%) calc(100% - 15px) 50%/5px 5px no-repeat,linear-gradient(135deg,#a58747 50%,transparent 50%) calc(100% - 10px) 50%/5px 5px no-repeat,#fff9ec;border:1px solid #bda878;padding:10px 23px 10px 10px;margin-top:6px;border-radius:4px}
+.core-catalog .core-filter details{padding:14px 0;border-bottom:1px solid #c5b38b66}
+.core-catalog .core-filter summary{list-style:none;display:flex;align-items:center;justify-content:space-between;font-family:Lora,Georgia,serif;font-size:14px;font-weight:600;color:#324838}
+.core-catalog .core-filter summary::-webkit-details-marker{display:none}
+.core-catalog .core-filter summary:after{content:"+";font-family:Georgia,serif;font-weight:400;color:#987c41;font-size:19px;line-height:1}
+.core-catalog .core-filter details[open] summary:after{content:"−"}
+.core-catalog .core-options{gap:9px;padding-top:12px}
+.core-catalog .core-opt{font-size:12px;color:#4b5949;line-height:1.4;min-height:24px}
+.core-catalog .core-opt input{accent-color:#8b3941;margin:0}
+.core-catalog .core-opt:has(input:checked){color:#842f3c;font-weight:600}
+.core-catalog .core-range input{border-radius:4px;background:#fff9ed;border:1px solid #c3ad7e;padding:9px 7px;font-family:inherit}
+.core-catalog .core-range label{color:#756343}
+.core-catalog .noel-filter-submit.btn{margin-top:16px;background:#7f303c!important;color:#fff4df!important;border:1px solid #ae844a!important;display:flex;justify-content:space-between;align-items:center;font-weight:600;border-radius:4px;padding:12px 13px;box-shadow:0 3px 0 #62313c;transition:transform .15s,background .2s}
+.core-catalog .noel-filter-submit.btn:hover{background:#953d49!important;transform:translateY(-2px)}
+.core-catalog .noel-filter-submit.btn:active{transform:translateY(2px)}
+.noel-filter-close{display:none}
+@media(max-width:1100px){.core-catalog-grid{grid-template-columns:230px minmax(0,1fr);gap:1.4rem}}
+@media(max-width:700px){.core-catalog-grid{display:block}.core-catalog .core-filter.mobile-open{position:fixed;z-index:1500;left:auto;right:0;top:0;bottom:0;width:min(350px,92vw);margin:0;border-radius:12px 0 0 12px;overflow:auto;box-shadow:-10px 0 50px #091a1670,0 0 0 100vmax #081610a1;animation:noel-filter-slide .27s ease-out}.noel-filter-close{display:grid;place-items:center;position:absolute;right:10px;top:10px;color:#ffedc9;background:transparent;border:1px solid #d4b97c80;border-radius:50%;width:30px;height:30px;cursor:pointer;font-size:22px}.core-mobile-filter{white-space:nowrap;font-size:11px!important}.core-catalog .core-filter .noel-filter-submit{position:sticky;bottom:8px;z-index:1}.core-catalog .core-result-meta{gap:6px}.core-catalog .core-result-meta p{font-size:12px}}
+@keyframes noel-filter-slide{from{transform:translateX(100%)}to{transform:translateX(0)}}
+@media(prefers-reduced-motion:reduce){.core-catalog .core-filter.mobile-open{animation:none}}
+
+/* Keep selected occasions as an editorial collection scope, not a repeated filter group. */
+.noel-occasion-scope{display:flex;align-items:center;gap:14px;padding:13px 16px;margin:0 0 18px;border:1px solid #dbb66c8c;background:linear-gradient(115deg,#772f3ae8,#213a2de8);color:#fff2d6;border-radius:5px;box-shadow:0 9px 28px #071b1750}
+.noel-occasion-scope>span{font-size:26px;color:#f2c987}.noel-occasion-scope div{flex:1;display:grid;gap:4px}.noel-occasion-scope small{font-size:9px;letter-spacing:.13em;color:#f0c37d}.noel-occasion-scope strong{font-family:"Playfair Display",Georgia,serif;font-size:19px;font-weight:500}.noel-occasion-scope a,.noel-occasion-scope button{color:#fff0cc;font-size:11px;text-decoration:underline;text-underline-offset:4px;white-space:nowrap}
+[data-theme=christmas] .core-catalog.world-catalog>.world-scene{height:100%;max-height:none;mask-image:none;overflow:hidden}
+[data-theme=christmas] .core-catalog.world-catalog .world-portrait{filter:saturate(1.18) brightness(1.04);opacity:1;background-position:76% 42%;background-repeat:no-repeat;background-size:cover}
+[data-theme=christmas] .core-catalog.world-catalog .world-veil{background:linear-gradient(90deg,#112c25eb 0%,#142d27a6 38%,#1c30254c 80%,#172c2550),linear-gradient(0deg,#122b26d9 0%,#132d2640 40%,transparent 80%)}
+[data-theme=christmas] .core-catalog.world-catalog .world-light{background:radial-gradient(ellipse at 80% 14%,#ffca7540,transparent 48%),radial-gradient(ellipse at 4% 61%,#a43b322a,transparent 45%)}
+.core-catalog .noel-filter-banner{background:radial-gradient(ellipse at 64% 0,#5a694b 0,transparent 76%),repeating-linear-gradient(135deg,#f1ce7d09 0,#f1ce7d09 1px,transparent 1px,transparent 5px),linear-gradient(120deg,#263f32,#523037);border-bottom:3px double #d7b77a}
+.core-catalog .noel-filter-body{background:radial-gradient(ellipse at 80% 100%,#d7a24a12,transparent 60%),repeating-linear-gradient(135deg,#a87a4109 0,#a87a4109 1px,transparent 1px,transparent 7px)}
+.core-catalog .core-filter{box-shadow:0 18px 45px #05151180;border-color:#e1c18b}
+.core-catalog .core-active{margin-bottom:14px}
+@media(max-width:700px){.noel-occasion-scope{gap:8px;flex-wrap:wrap;padding:10px}.noel-occasion-scope div{min-width:65%}.noel-occasion-scope a,.noel-occasion-scope button{font-size:11px}.editorial-occasions .occasion-index{grid-template-columns:repeat(3,minmax(0,1fr))}.editorial-occasions .occasion-index-caption,.editorial-occasions .occasion-index-foot{grid-column:1/-1}}
+
+/* Noël Gift atelier – coherent with the approved fir-green, burgundy and gilt visual world. */
+[data-theme=christmas] .core-catalog .core-filter{
+ --filter-gold:#d9b677;--filter-cream:#fbefd6;--filter-muted:#cfbfa3;--filter-red:#8e3444;--filter-fir:#153932;
+ color:var(--filter-cream);background:#18392f;border:1px solid #b99861;border-radius:5px 5px 13px 13px;
+ box-shadow:0 14px 38px #071a15a6,0 1px 0 #e1c18b4d inset;overflow:hidden;
+}
+[data-theme=christmas] .core-catalog .noel-filter-banner{
+ background:radial-gradient(ellipse at 50% 0,#784047 0%,#612933 52%,#451e28 100%);color:var(--filter-cream);padding:70px 12px 14px;
+ border-bottom:1px solid #d7b77a;min-height:175px;position:relative;
+}
+[data-theme=christmas] .noel-filter-banner::before{inset:6px;width:auto;height:auto;border:1px solid #d9b67766;border-radius:2px;pointer-events:none}
+[data-theme=christmas] .noel-filter-banner::after{display:none}
+[data-theme=christmas] .noel-filter-garland{position:absolute;left:-3%;right:-3%;top:-5px;height:85px;background:url('assets/noel-garland.webp') top center/100% auto no-repeat;filter:drop-shadow(0 4px 5px #160b0ba6);pointer-events:none}
+[data-theme=christmas] .noel-filter-banner>span{font-size:8px;letter-spacing:.15em;color:#edc783;font-weight:600;position:relative;margin-bottom:7px}
+[data-theme=christmas] .noel-filter-banner h2{font:500 27px/1.12 var(--display)!important;margin:3px 0 6px;letter-spacing:-.03em;text-shadow:0 2px 8px #3a161d;color:#fff0d1!important}
+[data-theme=christmas] .noel-filter-banner p{font:italic 11px/1.5 Lora,Georgia,serif;color:#f0d9c4;margin:0 0 3px}
+[data-theme=christmas] .noel-filter-stitch{display:flex;align-items:center;justify-content:center;gap:7px;width:55%;margin:7px auto 0;color:#e7bd77}
+[data-theme=christmas] .noel-filter-stitch i{width:32%;height:1px;background:#d5b77e80}.noel-filter-stitch b{font-size:13px;font-weight:400;line-height:1}
+[data-theme=christmas] .core-catalog .noel-filter-body{padding:17px 15px 19px;background:radial-gradient(ellipse at 100% 0,#355343 0%,transparent 40%),linear-gradient(145deg,#1d4035 0%,#16372f 60%,#142e28 100%);position:relative;color:var(--filter-cream)}
+[data-theme=christmas] .core-catalog .core-filter-head{padding:0 0 13px;border-bottom:1px solid #c7a36c80;gap:6px}
+[data-theme=christmas] .core-catalog .core-filter-head b{font:500 23px/1.18 var(--display);color:var(--filter-cream);gap:7px}
+[data-theme=christmas] .core-catalog .core-filter-head small{font:600 10px/1 system-ui;width:21px;height:21px;background:#a2424c;color:#fff1d6;border:1px solid #e0b67b}
+[data-theme=christmas] .core-catalog .core-filter-head button.textlink{color:#f0c384;font-size:11px;text-decoration-thickness:1px;text-underline-offset:4px;padding:6px 0}
+[data-theme=christmas] .core-catalog .noel-filter-sort{padding:14px 0;border-bottom:1px solid #b7975d60}
+[data-theme=christmas] .core-catalog .noel-filter-sort label{font-size:11px;letter-spacing:.035em;color:#e6c99a;font-weight:500}
+[data-theme=christmas] .core-catalog .noel-filter-sort select{background:linear-gradient(45deg,transparent 50%,#e9bd76 50%) calc(100% - 16px) 50%/6px 6px no-repeat,linear-gradient(135deg,#e9bd76 50%,transparent 50%) calc(100% - 10px) 50%/6px 6px no-repeat,#112e27;border:1px solid #b28f5d;color:#fff0d6;border-radius:3px;padding:12px 26px 12px 10px;font-size:13px;margin-top:8px;min-height:42px;box-shadow:0 2px 6px #091c1740 inset;cursor:pointer;color-scheme:dark}
+[data-theme=christmas] .core-catalog .noel-filter-sort option{background:#17362e;color:#fff0d6}
+[data-theme=christmas] .core-catalog .core-filter details{border-bottom:1px solid #b7975d45;padding:15px 0}
+[data-theme=christmas] .core-catalog .core-filter summary{font:500 16px/1.25 Lora,Georgia,serif;color:#f3ddae;gap:7px;position:relative}
+[data-theme=christmas] .core-catalog .core-filter summary::before{content:"";width:6px;height:6px;transform:rotate(45deg);background:#dabb80;box-shadow:0 0 8px #e5b75942;flex:none}
+[data-theme=christmas] .core-catalog .core-filter summary::after{margin-left:auto;color:#d8b575;font-size:20px;line-height:1}
+[data-theme=christmas] .core-catalog .core-range{gap:8px;padding-top:13px}
+[data-theme=christmas] .core-catalog .core-range label{color:#d5c2a1;font-size:11px}
+[data-theme=christmas] .core-catalog .core-range input{color:#fff2d9;background:#0e2a24;border:1px solid #9f845c;border-radius:3px;min-height:42px;padding:8px 7px;font-size:12px;color-scheme:dark;box-shadow:0 2px 5px #0a1e17aa inset}
+[data-theme=christmas] .core-catalog .core-range input::placeholder{color:#baa886;opacity:1}
+[data-theme=christmas] .core-catalog .core-options{padding-top:10px;gap:3px}
+[data-theme=christmas] .core-catalog .core-opt{min-height:34px;padding:7px 6px;margin:0 -3px;gap:9px;color:#f1e3c8;font-size:12px;line-height:1.4;border:1px solid transparent;border-radius:3px;transition:background .18s,color .18s,border-color .18s;cursor:pointer}
+[data-theme=christmas] .core-catalog .core-opt:hover{background:#365247;border-color:#c1a06a55}
+[data-theme=christmas] .core-catalog .core-opt:has(input:checked){background:linear-gradient(110deg,#79303c,#64313b);color:#fff0d5;font-weight:600;border-color:#d1a86b85;box-shadow:0 2px 5px #081e1650}
+[data-theme=christmas] .core-catalog .core-opt input{appearance:none;display:grid;place-items:center;flex:none;width:17px;height:17px;background:#122f28;border:1px solid #c4a76e;border-radius:3px;margin:0;cursor:pointer}
+[data-theme=christmas] .core-catalog .core-opt input[type=radio]{border-radius:50%}
+[data-theme=christmas] .core-catalog .core-opt input:checked{background:#e1bc7a;border-color:#f4d8a2}
+[data-theme=christmas] .core-catalog .core-opt input[type=checkbox]:checked::after{content:"";width:4px;height:8px;border:solid #49262c;border-width:0 2px 2px 0;transform:translateY(-1px) rotate(45deg)}
+[data-theme=christmas] .core-catalog .core-opt input[type=radio]:checked::after{content:"";width:7px;height:7px;border-radius:50%;background:#74303b}
+[data-theme=christmas] .core-catalog .core-opt:has(input[name=color]:is([value=red],[value=cream],[value=yellow],[value=green],[value=pink],[value=blue])) span::before{content:"";width:13px;height:13px;border:1px solid #e4c99a99;border-radius:50%;background:var(--filter-swatch,transparent);box-shadow:0 1px 2px #071b16;flex:none;margin-right:2px}
+[data-theme=christmas] .core-catalog .core-opt:has(input[name=color][value=red]){--filter-swatch:#bc3c45}
+[data-theme=christmas] .core-catalog .core-opt:has(input[name=color][value=cream]){--filter-swatch:#f3e4c8}
+[data-theme=christmas] .core-catalog .core-opt:has(input[name=color][value=yellow]){--filter-swatch:#e0b54f}
+[data-theme=christmas] .core-catalog .core-opt:has(input[name=color][value=green]){--filter-swatch:#3f8060}
+[data-theme=christmas] .core-catalog .core-opt:has(input[name=color][value=pink]){--filter-swatch:#d18ca0}
+[data-theme=christmas] .core-catalog .core-opt:has(input[name=color][value=blue]){--filter-swatch:#6796ba}
+[data-theme=christmas] .core-catalog .noel-filter-submit.btn{margin-top:18px;padding:13px 10px;border:1px solid #e7c48b!important;border-radius:3px;background:linear-gradient(115deg,#a2424e,#742b37)!important;color:#fff2d8!important;font-size:12px;box-shadow:0 3px 0 #4f252d,0 0 0 2px #70442c3d inset;min-height:44px}
+[data-theme=christmas] .core-catalog .noel-filter-submit.btn:hover{background:#a94450!important}
+[data-theme=christmas] .core-catalog .noel-filter-close{z-index:2;background:#51242f;border:1px solid #dbb87c;color:#fff3d9;right:9px;top:9px}
+[data-theme=christmas] .core-catalog .core-filter :is(button,input,select,summary):focus-visible{outline:2px solid #ffdfa1;outline-offset:3px}
+@media(max-width:1100px){[data-theme=christmas] .core-catalog .noel-filter-banner{padding-top:60px;min-height:165px}[data-theme=christmas] .noel-filter-garland{height:74px}[data-theme=christmas] .core-catalog .noel-filter-body{padding-inline:12px}}
+@media(max-width:700px){[data-theme=christmas] .core-catalog .core-filter.mobile-open{width:min(365px,94vw);border-radius:8px 0 0 8px;box-shadow:-10px 0 50px #061612b0,0 0 0 100vmax #081610a1}[data-theme=christmas] .core-catalog .noel-filter-banner{padding-top:86px;min-height:205px}[data-theme=christmas] .noel-filter-garland{height:105px}[data-theme=christmas] .core-catalog .noel-filter-body{padding:19px 18px 28px}[data-theme=christmas] .core-catalog .core-opt{min-height:42px;font-size:14px}[data-theme=christmas] .core-catalog .core-range input,[data-theme=christmas] .core-catalog .noel-filter-sort select{font-size:14px;min-height:44px}[data-theme=christmas] .core-catalog .noel-filter-submit.btn{position:sticky;bottom:8px;padding:14px 13px;font-size:14px}}
+@media(prefers-reduced-motion:reduce){[data-theme=christmas] .core-catalog .core-opt{transition:none}}
+/* Keep the ornament and title clear; drawer must sit above the site header and floating widgets. */
+[data-theme=christmas] .core-catalog .noel-filter-banner{padding-top:80px}
+@media(max-width:1100px){[data-theme=christmas] .core-catalog .noel-filter-banner{padding-top:70px}}
+@media(max-width:700px){
+ [data-theme=christmas]:has(.core-filter.mobile-open){overflow:hidden}
+ [data-theme=christmas] .core-catalog:has(.core-filter.mobile-open){z-index:1600;animation:none!important;transform:none!important;clip-path:none!important}
+ [data-theme=christmas] .core-catalog .noel-filter-banner{padding-top:clamp(95px,28vw,112px);min-height:216px}
+ [data-theme=christmas] .core-catalog .core-filter.mobile-open{top:0;bottom:0;overscroll-behavior:contain}
+}
+@media(max-width:700px){[data-theme=christmas] .core-catalog .core-filter.mobile-open{overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch}}
+@media(max-width:700px){[data-theme=christmas] .core-catalog .core-filter.mobile-open{height:100vh;height:100dvh;max-height:100dvh;min-height:0}}
+
+/* NOËL / editorial commerce system: sharp, tactile, direct. */
+body[data-theme=christmas]{--noel-fir:#132f28;--noel-fir-mid:#224539;--noel-red:#782f3a;--noel-gilt:#d9b377;--noel-paper:#f3e2c4;--noel-ivory:#fff1d6}
+[data-theme=christmas] .noel-kicker{display:block;font-size:10px;font-weight:600;letter-spacing:.15em;color:#e5bc7d;line-height:1.5}
+/* Collection controls: aligned to the image grid, no framed greeting-card aesthetic. */
+[data-theme=christmas] .core-catalog .core-filter{border:0;border-left:1px solid #987c4c85;border-radius:0;background:#112d28bd;box-shadow:none}
+[data-theme=christmas] .core-catalog .noel-filter-banner{border:0;border-left:3px solid #e0b978;border-bottom:1px solid #d9b377;min-height:148px;text-align:left;padding:57px 15px 16px;background:linear-gradient(90deg,#6d2c37ed,#4a273aeb),url('assets/winter-gifts.webp') center/cover}
+[data-theme=christmas] .core-catalog .noel-filter-banner::before{display:none}
+[data-theme=christmas] .noel-filter-garland{left:auto;width:76%;right:-3%;top:-4px;height:61px;background-position:right top;opacity:.97}
+[data-theme=christmas] .core-catalog .noel-filter-banner h2{font-size:26px;margin:5px 0 5px;letter-spacing:-.04em}
+[data-theme=christmas] .noel-filter-banner p{font-size:10px}
+[data-theme=christmas] .noel-filter-stitch{display:none}
+[data-theme=christmas] .core-catalog .noel-filter-body{background:linear-gradient(135deg,#203d33e8,#112f28ed);padding:17px 15px 19px}
+[data-theme=christmas] .core-catalog .core-filter-head small{border-radius:0;background:#79313b;font-size:10px}
+[data-theme=christmas] .core-catalog .noel-filter-sort select,[data-theme=christmas] .core-catalog .core-range input,[data-theme=christmas] .core-catalog .core-opt,[data-theme=christmas] .core-catalog .noel-filter-submit.btn{border-radius:0}
+[data-theme=christmas] .core-catalog .core-filter summary::before{width:3px;height:16px;transform:none;background:#ccaa71;box-shadow:none}
+[data-theme=christmas] .core-catalog .core-opt{font-size:12px;padding:7px 5px;min-height:34px}
+[data-theme=christmas] .core-catalog .core-opt:has(input:checked){background:#78333d99;border:0;border-left:2px solid #e1bc7a;box-shadow:none;padding-left:5px}
+[data-theme=christmas] .core-catalog .core-opt input[type=checkbox]{border-radius:0}
+[data-theme=christmas] .core-catalog .noel-filter-submit.btn{box-shadow:none}
+[data-theme=christmas] .core-result-grid .product-img{border-radius:0}
+[data-theme=christmas] .core-catalog .core-active-chip{border-radius:0;background:#172f29;color:#f4d4a0;border-color:#be9a67}
+/* A real drawer with a product image, text and price laid out in independent grid tracks. */
+[data-theme=christmas] .noel-cart-drawer{width:min(510px,100vw);max-width:100vw;height:100dvh;max-height:100dvh;right:0;top:0;bottom:0;margin:0;padding:0;display:flex;overflow:hidden;border:0;border-left:1px solid #c1a16d;background:linear-gradient(140deg,#183c32,#102d27);box-shadow:-16px 0 70px #061a15b0;color:var(--noel-ivory);z-index:1000}
+[data-theme=christmas] .noel-cart-drawer .drawer-head{height:170px;min-height:170px;width:100%;padding:29px 26px 24px;align-items:flex-end;border:0;border-bottom:1px solid #c8a66f;background:linear-gradient(90deg,#4d202bf5,#512a2caf 57%,#17382d36),url('assets/winter-gifts.webp') 68% center/cover;overflow:hidden}
+[data-theme=christmas] .noel-cart-drawer .drawer-head::before{display:none}
+[data-theme=christmas] .noel-drawer-head>div{min-width:0}
+[data-theme=christmas] .noel-drawer-head h2{font:500 clamp(27px,4vw,36px)/1.1 var(--display);letter-spacing:-.04em;color:#fff1d8;margin:7px 0 7px}
+[data-theme=christmas] .noel-drawer-head p{font-size:12px;color:#f3dfc6;margin:0}
+[data-theme=christmas] .noel-drawer-head .close{position:absolute;top:14px;right:16px;width:34px;height:34px;display:grid;place-items:center;border:1px solid #e3c08c;border-radius:0;color:#fff0d1;background:#351e29b8;font-size:22px;line-height:1;padding:0}
+[data-theme=christmas] .noel-cart-drawer .drawer-body{min-height:0;flex:1;overflow:auto;overflow-x:hidden;padding:8px 24px 20px;width:100%;position:relative}
+[data-theme=christmas] .noel-cart-line{display:grid;grid-template-columns:68px minmax(0,1fr);gap:12px;align-items:start;padding:17px 0;border-bottom:1px solid #ba9d695c;min-width:0}
+[data-theme=christmas] .noel-cart-line.is-selectable{grid-template-columns:17px 70px minmax(0,1fr) minmax(26px,auto);gap:10px;align-items:center}
+[data-theme=christmas] .noel-cart-line .noel-cart-photo,[data-theme=christmas] .noel-cart-placeholder{width:100%;aspect-ratio:4/5;height:auto;max-height:90px;border:1px solid #bd9b645f;border-radius:0;object-fit:cover;display:block}
+[data-theme=christmas] .noel-cart-placeholder{display:grid;place-items:center;background:#2d503e;color:#e8c68a;font-size:30px}
+[data-theme=christmas] .noel-cart-line .item-copy{min-width:0;overflow-wrap:anywhere;display:grid;gap:2px}
+[data-theme=christmas] .noel-cart-line .item-copy strong{font:500 17px/1.28 var(--display);letter-spacing:-.01em}
+[data-theme=christmas] .noel-cart-line .item-copy small{font-size:10px;color:#d3c3a7;margin:0}
+[data-theme=christmas] .noel-line-price{font-size:13px;font-weight:700;color:#f4c980;margin-top:3px;white-space:normal}
+[data-theme=christmas] .noel-line-remove{border:0;border-bottom:1px solid #d9b37799;background:none;align-self:end;justify-self:end;color:#e9bc7d;font-size:11px;padding:3px 0;white-space:nowrap}
+[data-theme=christmas] .noel-cart-drawer .noel-cart-empty{min-height:230px;display:grid;align-content:center;text-align:center;gap:14px;color:#ead7b6;padding:30px 0}
+[data-theme=christmas] .noel-cart-empty>span{font-size:42px;color:#e7b976}
+[data-theme=christmas] .noel-cart-empty h3{font:500 28px/1 var(--display);margin:0}
+[data-theme=christmas] .noel-cart-empty p{font-size:13px;margin:0}
+[data-theme=christmas] .noel-drawer-foot{padding:19px 24px 23px;background:#17372e;border-top:1px solid #c6a368}
+[data-theme=christmas] .noel-cart-subtotal{display:flex;justify-content:space-between;align-items:end;gap:9px;color:#fff0d5}
+[data-theme=christmas] .noel-cart-subtotal small{display:block;font:500 11px/1.5 system-ui;color:#d3c1a3;margin-bottom:3px}
+[data-theme=christmas] .noel-cart-subtotal strong{font:500 17px/1.2 var(--display)}
+[data-theme=christmas] .noel-cart-subtotal>b{font:600 24px/1.2 var(--display);color:#edc27c;text-align:right;overflow-wrap:anywhere}
+[data-theme=christmas] .noel-drawer-foot p{color:#d9c9ac;font-size:10px;line-height:1.5;margin:10px 0 12px}
+/* Consistent buttons and controls, only on the new commerce and account surfaces. */
+[data-theme=christmas] :is(.noel-cart-drawer,.noel-auth-shell,.noel-checkout-page,.noel-workspace) .btn{border-radius:0;border:1px solid #c5a371;background:#79313c;color:#fff0d5;box-shadow:none;font-weight:600;min-height:43px;padding:12px 15px;line-height:1.35}
+[data-theme=christmas] :is(.noel-cart-drawer,.noel-auth-shell,.noel-checkout-page,.noel-workspace) .btn:hover:not(:disabled){background:#9a3d4b;border-color:#f5cb88;color:#fff4e3}
+[data-theme=christmas] :is(.noel-auth-shell,.noel-checkout-page,.noel-workspace) .btn.secondary{background:transparent;border-color:#997c54;color:#efd3a3}
+[data-theme=christmas] :is(.noel-cart-drawer,.noel-auth-shell,.noel-checkout-page,.noel-workspace) .btn.full{display:flex;align-items:center;justify-content:space-between;text-align:left;gap:12px;width:100%}
+[data-theme=christmas] :is(.noel-auth-shell,.noel-checkout-page,.noel-workspace) .field{min-width:0;width:100%;margin-bottom:18px}
+[data-theme=christmas] :is(.noel-auth-shell,.noel-checkout-page,.noel-workspace) .field :is(input,textarea,select){background:#102e27;color:#fff1d9;border:1px solid #b69b6c9c;border-radius:0;padding:12px 13px;min-height:44px;max-width:100%;width:100%;color-scheme:dark;font-size:13px}
+[data-theme=christmas] :is(.noel-auth-shell,.noel-checkout-page,.noel-workspace) .field label{color:#ead0a4;font-size:12px;font-weight:500;letter-spacing:.01em;display:block;margin-bottom:7px}
+[data-theme=christmas] :is(.noel-cart-drawer,.noel-auth-shell,.noel-checkout-page,.noel-workspace) input:is([type=checkbox],[type=radio]){accent-color:#e7bd7a;width:17px;height:17px;flex:none;cursor:pointer;margin:0}
+[data-theme=christmas] :is(.noel-cart-drawer,.noel-auth-shell,.noel-checkout-page,.noel-workspace) :is(button,input,select,a,textarea):focus-visible{outline:2px solid #f1cb88;outline-offset:3px}
+/* Login: equal picture and form planes; no horizontal shift or overgrown fields. */
+[data-theme=christmas] .noel-auth-shell{display:grid;grid-template-columns:minmax(0,1.06fr) minmax(0,.94fr);gap:0;padding:0;margin:0;max-width:100%;width:100%;min-height:650px;align-items:stretch;background:#1a382e;isolation:isolate;overflow:hidden}
+[data-theme=christmas] .noel-auth-shell .auth-art{min-width:0;min-height:650px;width:100%;height:100%;padding:clamp(28px,5vw,84px);border-radius:0;border:0;border-right:1px solid #d4ac7170;justify-content:flex-end}
+[data-theme=christmas] .noel-auth-shell .auth-art img{width:100%;height:100%;max-width:none;object-fit:cover;object-position:66% center;animation:none;transform:none}
+[data-theme=christmas] .noel-auth-shell .auth-art::after{background:linear-gradient(0deg,#11291fe8 0%,#142a2270 39%,transparent 72%),linear-gradient(90deg,#112a24a8,transparent 80%)}
+[data-theme=christmas] .noel-auth-shell .auth-art .display{font-size:clamp(2.7rem,5.3vw,5rem);max-width:530px;line-height:.98;letter-spacing:-.05em}
+[data-theme=christmas] .noel-auth-shell .auth-art p{color:#f2dfbd;font:italic 17px/1.5 Lora,Georgia,serif}
+[data-theme=christmas] .noel-auth-shell .auth-panel{position:relative;min-width:0;display:flex;justify-content:center;align-items:center;padding:42px clamp(20px,5vw,72px);border-radius:0;margin:0;background:linear-gradient(135deg,#572b34 0%,#203c32 41%,#142e28 100%);color:#fff0d6;overflow:hidden}
+[data-theme=christmas] .noel-auth-shell .auth-panel::before{content:"";position:absolute;right:0;left:0;top:0;height:5px;background:linear-gradient(90deg,#77313e 70%,#deb675 70%);pointer-events:none}
+[data-theme=christmas] .noel-auth-shell .auth-card{position:relative;width:min(100%,440px);max-width:100%;min-width:0;z-index:1;padding:22px 0}
+[data-theme=christmas] .noel-auth-shell .noel-kicker{margin-bottom:18px}
+[data-theme=christmas] .noel-auth-shell .auth-card h1{font:500 clamp(2rem,3.1vw,3.1rem)/1.12 var(--display);letter-spacing:-.045em;margin:23px 0 13px;color:#fff0d9;overflow-wrap:break-word}
+[data-theme=christmas] .noel-auth-shell .auth-tabs{display:flex;gap:24px;border-bottom:1px solid #b495645c;margin:0;padding:0}
+[data-theme=christmas] .noel-auth-shell .auth-tabs button{font-size:14px;padding:9px 0 12px;border-radius:0;color:#d5c0a1;white-space:nowrap}
+[data-theme=christmas] .noel-auth-shell .auth-tabs button.active{border-bottom:2px solid #e6be7e;color:#fff1d6}
+[data-theme=christmas] .noel-auth-shell .live-notice{font-size:11px;line-height:1.5;margin:0 0 23px;color:#cbbba2}
+[data-theme=christmas] .noel-auth-shell .noel-demo-roles{margin:0 0 15px;padding:12px 0;border-top:1px solid #b08c5759;border-bottom:1px solid #b08c5759}
+[data-theme=christmas] .noel-demo-roles small{color:#dbb778;font-size:9px;letter-spacing:.1em;display:block;margin-bottom:8px}
+[data-theme=christmas] .noel-demo-roles .chips{display:flex;flex-wrap:wrap;gap:7px;margin:0;justify-content:start}
+[data-theme=christmas] .noel-demo-roles .chip{border-radius:0;border:1px solid #b397626e;background:transparent;padding:7px 11px;font-size:11px;color:#f1ddba}
+/* Checkout: open editorial workflow + a contrasting, real order-note paper. */
+[data-theme=christmas] .noel-checkout-page.world-checkout>.world-scene,[data-theme=christmas] .noel-workspace.world-workspace>.world-scene{height:100%;max-height:none;mask-image:none}
+[data-theme=christmas] .noel-checkout-page.world-checkout .world-portrait,[data-theme=christmas] .noel-workspace.world-workspace .world-portrait{opacity:.75;filter:saturate(1.12);background-size:cover;background-position:right center}
+[data-theme=christmas] .noel-checkout-page.world-checkout .world-veil,[data-theme=christmas] .noel-workspace.world-workspace .world-veil{background:linear-gradient(90deg,#102b25f3,#102b25bb 47%,#152e2690),linear-gradient(0deg,#172d26aa,#132f2666)}
+[data-theme=christmas] .noel-checkout-page .heading-space{padding-top:38px;padding-bottom:22px}
+[data-theme=christmas] .noel-checkout-page .heading-space .noel-kicker{margin-bottom:8px}
+[data-theme=christmas] .noel-checkout-page .heading-space .lede{font-size:15px;color:#e9d2ad;margin-top:8px}
+[data-theme=christmas] .noel-checkout-page .commerce-steps{margin:0 0 26px;padding-bottom:14px;gap:10px;border-bottom:1px solid #af945f80}
+[data-theme=christmas] .noel-checkout-page .commerce-steps span{color:#d5c2a0;font-size:12px;border-bottom:2px solid transparent}
+[data-theme=christmas] .noel-checkout-page .commerce-steps span.active{color:#ffdb9e;border-bottom-color:#dcb473;background:#79303c55}
+[data-theme=christmas] .noel-checkout-page .checkout{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,.88fr);align-items:start;gap:clamp(24px,5vw,68px);padding-bottom:62px}
+[data-theme=christmas] .noel-checkout-page .noel-checkout-form{border:0;border-left:1px solid #af8d5c99;border-radius:0;background:#142f28b8;padding:6px 21px 24px;min-width:0;box-shadow:none}
+[data-theme=christmas] .noel-checkout-heading{display:flex;gap:11px;align-items:baseline;border-bottom:1px solid #c09c6455;margin:17px 0 17px;padding-bottom:10px;color:#edc580}
+[data-theme=christmas] .noel-checkout-heading>span{font-size:11px;letter-spacing:.1em;font-weight:600;color:#e6b879}
+[data-theme=christmas] .noel-checkout-heading h3{font:500 23px/1.1 var(--display);margin:0;color:#fff0d3}
+[data-theme=christmas] .noel-address-link{font-size:12px;color:#e5b879;display:inline-block;margin:-6px 0 10px}
+[data-theme=christmas] .noel-delivery-choices{display:grid;gap:8px;margin-bottom:12px}
+[data-theme=christmas] .noel-checkout-form .radio-line{display:flex;align-items:flex-start;gap:12px;padding:11px 10px;margin:0;color:#f7e1bc;border:1px solid #b08d5759;background:#1a3b31c2;cursor:pointer}
+[data-theme=christmas] .noel-checkout-form .radio-line:has(input:checked){background:#702c36a8;border-color:#d7b477}
+[data-theme=christmas] .noel-checkout-form .radio-line strong{display:block;font-weight:600;font-size:13px;color:#fff0d5}
+[data-theme=christmas] .noel-checkout-form .radio-line small{display:block;color:#d7c2a2;font-size:11px;line-height:1.45;margin-top:3px}
+[data-theme=christmas] .noel-checkout-form .noel-cod{border:none;background:transparent;padding:11px 0;align-items:center;font-size:12px}
+[data-theme=christmas] .noel-order-receipt.panel{align-self:start;position:relative;border-radius:0;border:0;border-top:5px solid #82343f;background:#f0dfc0;color:#263b2f;padding:25px 24px 20px;box-shadow:6px 12px 28px #071b1680;margin:0;min-width:0}
+[data-theme=christmas] .noel-receipt-head{text-align:left;border-bottom:1px dashed #ad8b5e;padding-bottom:15px;margin-bottom:10px}
+[data-theme=christmas] .noel-receipt-head span{font-size:9px;font-weight:600;letter-spacing:.15em;color:#773441}
+[data-theme=christmas] .noel-receipt-head h3{font:500 29px/1.15 var(--display);color:#263b2f;margin:8px 0 5px;letter-spacing:-.03em}
+[data-theme=christmas] .noel-receipt-head small{font-size:9px;letter-spacing:.1em;color:#795a38}
+[data-theme=christmas] .noel-order-receipt .noel-cart-line{border-bottom:1px solid #c6af87}
+[data-theme=christmas] .noel-order-receipt .item-copy small{color:#68573e}
+[data-theme=christmas] .noel-order-receipt .noel-line-price{color:#7e303e}
+[data-theme=christmas] .noel-order-receipt .summary-row{font-size:12px;border-color:#dac6a0;gap:10px;align-items:baseline;color:#263b2f}
+[data-theme=christmas] .noel-order-receipt .summary-row b{white-space:nowrap;color:#78333c}
+[data-theme=christmas] .noel-order-receipt .noel-receipt-total{font-weight:700;font-size:14px;border-top:1px dashed #ad8b5e;margin-top:9px}
+[data-theme=christmas] .noel-order-receipt .noel-receipt-note{border:0;padding:8px 0;margin:8px 0 15px;color:#67563c;font-size:12px;line-height:1.6}
+[data-theme=christmas] .noel-receipt-trim{border-top:1px dashed #a98c61;text-align:center;padding-top:13px;color:#805b37;font-size:8px;letter-spacing:.06em;margin-top:20px}
+/* Account workspace: full depth exhibition backdrop; organized, sharp sidebar and actual content. */
+[data-theme=christmas] .noel-workspace{max-width:1450px;min-height:calc(100vh - 150px);grid-template-columns:235px minmax(0,1fr);padding:40px 4vw 60px;gap:clamp(20px,3.2vw,45px);align-items:start}
+[data-theme=christmas] .noel-workspace .sidebar{align-self:start;position:sticky;top:170px;border:0;border-left:1px solid #c5a16b6c;border-top:3px solid #ac5660;border-radius:0;background:linear-gradient(145deg,#1d3d33f0,#112d28f4);padding:0 15px 15px;overflow:hidden;color:#ffe7bc;box-shadow:0 14px 30px #071a1550}
+[data-theme=christmas] .noel-workspace .sidebar::before{content:"";display:block;height:38px;margin:0 -15px 7px;background:url('assets/noel-garland.webp') center -8px/100% auto no-repeat;pointer-events:none}
+[data-theme=christmas] .noel-workspace .profile{padding:12px 0 16px;display:flex;align-items:center;gap:10px;min-width:0;border-bottom:1px solid #ba965d6b}
+[data-theme=christmas] .noel-workspace .avatar{border-radius:0;width:41px;height:41px;background:#813641;color:#f8daa0;border:1px solid #d4ae73;display:grid;place-content:center;font:600 16px var(--display);flex:none}
+[data-theme=christmas] .noel-workspace .profile>div:nth-child(2){min-width:0;overflow-wrap:anywhere}
+[data-theme=christmas] .noel-workspace .profile b{font:500 16px/1.25 var(--display);color:#fff1d6}
+[data-theme=christmas] .noel-workspace .profile small{font-size:10px;color:#d9b77e;letter-spacing:.1em;margin-top:4px}
+[data-theme=christmas] .noel-workspace .side-links{gap:2px;padding:12px 0}
+[data-theme=christmas] .noel-workspace .side-links a,[data-theme=christmas] .noel-workspace .side-links button{font-size:13px;min-height:36px;border-radius:0;padding:9px 9px;color:#f2dbb5;line-height:1.3}
+[data-theme=christmas] .noel-workspace .side-links a.current{background:#7c303dba;border-left:2px solid #e1b779;color:#fff1d6}
+[data-theme=christmas] .noel-workspace .side-links a.current::before{display:none}
+[data-theme=christmas] .noel-workspace .side-links a:hover{background:#365446;transform:none;color:#fff1d6}
+[data-theme=christmas] .noel-workspace .sidebar-edition{border-top:1px solid #bf9a6270;margin:8px 0 0;padding:12px 0 0;font-size:9px;color:#d7b678}
+[data-theme=christmas] .noel-workspace .dash-main{min-width:0}
+[data-theme=christmas] .noel-workspace .welcome{display:grid;grid-template-columns:minmax(0,1fr) minmax(115px,30%);grid-template-rows:auto auto;gap:12px 16px;align-items:center;background:linear-gradient(100deg,#74323bbf,#193d32e6 62%,#15372fb0);border:1px solid #c6a06685;border-radius:0;padding:22px 25px;min-height:170px;box-shadow:0 12px 30px #0c201c80;position:relative;margin:0 0 22px}
+[data-theme=christmas] .noel-workspace .welcome>div{min-width:0}
+[data-theme=christmas] .noel-workspace .welcome .section-title{font:500 clamp(1.65rem,3.1vw,3.1rem)/1.12 var(--display);overflow-wrap:anywhere;letter-spacing:-.045em}
+[data-theme=christmas] .noel-workspace .welcome .eyebrow{color:#edc180;font-size:10px}
+[data-theme=christmas] .noel-workspace .welcome p{font-size:11px;color:#f0d6b1;line-height:1.5;margin:6px 0 0}
+[data-theme=christmas] .noel-workspace .welcome img{grid-column:2;grid-row:1/3;border-radius:0;width:100%;height:100%;max-height:180px;min-height:110px;object-fit:cover;object-position:center;animation:none;transform:none}
+[data-theme=christmas] .noel-workspace .welcome::after{display:none}
+[data-theme=christmas] .noel-workspace .welcome [data-action=noel-replay]{grid-column:1;grid-row:2;justify-self:start;min-height:32px;padding:6px 9px;font-size:10px;margin:0}
+[data-theme=christmas] .noel-workspace .dash-main .panel{border:0;border-top:1px solid #d0ad7661;border-radius:0;padding:19px 18px;background:#16362de0;color:#f2dfbf;box-shadow:none;margin:0 0 18px;min-width:0;overflow-wrap:anywhere}
+[data-theme=christmas] .noel-workspace .dash-main .panel h3{font:500 21px/1.3 var(--display);color:#fff0d5}
+[data-theme=christmas] .noel-workspace .dash-main .panel .notice,[data-theme=christmas] .noel-workspace .dash-main .notification{color:#e1c9a2}
+[data-theme=christmas] .noel-workspace .dash-main .notification{border-bottom:1px solid #b0945b52;padding:14px 0;margin:0}
+[data-theme=christmas] .noel-account-index-head{border-bottom:1px solid #bda16a6b;padding:6px 0 17px;margin:0 0 18px}
+[data-theme=christmas] .noel-account-index-head h2{font:500 clamp(1.6rem,2.7vw,2.5rem)/1.15 var(--display);margin:5px 0 8px;letter-spacing:-.04em;color:#fff0d6}
+[data-theme=christmas] .noel-account-index-head p{font-size:12px;color:#e2d1b1;margin:0}
+[data-theme=christmas] .noel-account-links{display:grid;grid-template-columns:1.08fr .92fr;gap:11px;grid-auto-rows:minmax(135px,auto)}
+[data-theme=christmas] .noel-account-feature{display:flex;flex-direction:column;justify-content:flex-end;position:relative;min-width:0;isolation:isolate;overflow:hidden;padding:18px 19px;background:#243e32;color:#fff1d6;border:1px solid #b69a6a76;min-height:150px;text-decoration:none}
+[data-theme=christmas] .noel-account-feature::before{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(0deg,#10291fee,#132c2370 58%,#37232c22),var(--account-art) center/cover;transition:transform .35s ease}
+[data-theme=christmas] .noel-account-feature:hover::before{transform:scale(1.04)}
+[data-theme=christmas] .noel-account-feature:first-child{grid-row:span 2;min-height:311px;padding:24px;background:#6e303a}
+[data-theme=christmas] .noel-account-feature:first-child::before{background:linear-gradient(0deg,#4a252fef,#52272c50 60%,transparent),var(--account-art) center/cover}
+[data-theme=christmas] .noel-account-feature small{font-size:9px;letter-spacing:.1em;color:#f0c27b}
+[data-theme=christmas] .noel-account-feature h3{font:500 clamp(1.3rem,2.1vw,2rem)/1.13 var(--display);margin:6px 0 8px;color:#fff0d4;letter-spacing:-.035em}
+[data-theme=christmas] .noel-account-feature p{font-size:12px;color:#f3e2c7;margin:0 0 13px}
+[data-theme=christmas] .noel-account-feature span{font-size:11px;color:#f6d99d;border-bottom:1px solid #edc27a;align-self:flex-start;padding-bottom:3px}
+@media(max-width:1050px){[data-theme=christmas] .noel-workspace{grid-template-columns:205px minmax(0,1fr);gap:18px}[data-theme=christmas] .noel-auth-shell .auth-art{padding:30px}[data-theme=christmas] .noel-auth-shell .auth-panel{padding:28px 24px}}
+@media(max-width:760px){
+ [data-theme=christmas] .noel-auth-shell{grid-template-columns:1fr;min-height:0;gap:0;padding:0}
+ [data-theme=christmas] .noel-auth-shell .auth-art{height:250px;min-height:250px;padding:23px;border-right:0;border-bottom:1px solid #d4ac71}
+ [data-theme=christmas] .noel-auth-shell .auth-art .display{font-size:2.9rem}
+ [data-theme=christmas] .noel-auth-shell .auth-art p{font-size:12px;margin-top:8px}
+ [data-theme=christmas] .noel-auth-shell .auth-panel{padding:25px 6vw 38px;min-width:0}
+ [data-theme=christmas] .noel-auth-shell .auth-card{padding:8px 0;width:100%;max-width:440px}
+ [data-theme=christmas] .noel-checkout-page .checkout{grid-template-columns:1fr;gap:22px}
+ [data-theme=christmas] .noel-checkout-page .checkout .panel{padding:17px 14px}
+ [data-theme=christmas] .noel-checkout-page .commerce-steps span{font-size:10px;padding:8px 4px}
+ [data-theme=christmas] .noel-workspace{grid-template-columns:minmax(0,1fr);padding:20px 4vw 34px;gap:16px}
+ [data-theme=christmas] .noel-workspace .sidebar{position:relative;top:auto;padding:10px 12px 0;width:100%;min-width:0}
+ [data-theme=christmas] .noel-workspace .sidebar::before{display:none}
+ [data-theme=christmas] .noel-workspace .profile{padding:4px 0 10px}
+ [data-theme=christmas] .noel-workspace .side-links{flex-direction:row;overflow-x:auto;white-space:nowrap;padding:7px 0;gap:6px}
+ [data-theme=christmas] .noel-workspace .side-links a,[data-theme=christmas] .noel-workspace .side-links button{font-size:11px;flex:none}
+ [data-theme=christmas] .noel-workspace .welcome{padding:16px 13px;grid-template-columns:minmax(0,1fr) minmax(85px,29%);gap:9px;margin-bottom:15px;min-height:132px}
+ [data-theme=christmas] .noel-workspace .welcome img{min-height:90px;max-height:130px}
+ [data-theme=christmas] .noel-workspace .welcome .section-title{font-size:1.65rem}
+ [data-theme=christmas] .noel-workspace .dash-main .panel{padding:14px 12px}
+ [data-theme=christmas] .noel-account-links{grid-template-columns:1fr 1fr;grid-auto-rows:auto;gap:9px}
+ [data-theme=christmas] .noel-account-feature{min-height:160px;padding:12px}
+ [data-theme=christmas] .noel-account-feature:first-child{grid-column:1/-1;grid-row:auto;min-height:210px;padding:18px}
+ [data-theme=christmas] .noel-account-feature small{font-size:8px}
+ [data-theme=christmas] .noel-cart-drawer .drawer-head{padding:22px 18px 20px;height:145px;min-height:145px}
+ [data-theme=christmas] .noel-cart-drawer .drawer-body,[data-theme=christmas] .noel-drawer-foot{padding-left:16px;padding-right:16px}
+ [data-theme=christmas] .noel-cart-line.is-selectable{grid-template-columns:17px 55px minmax(0,1fr) auto;gap:8px}
+ [data-theme=christmas] .noel-cart-subtotal>b{font-size:21px}
+ [data-theme=christmas] .core-catalog .core-filter.mobile-open{border-radius:0;border-left:1px solid #d9b377}
+ [data-theme=christmas] .core-catalog .noel-filter-banner{padding:75px 18px 19px;min-height:154px}
+ [data-theme=christmas] .noel-filter-garland{height:80px;width:76%}
+}
+@media(prefers-reduced-motion:reduce){[data-theme=christmas] .noel-account-feature::before{transition:none}}
+/* Gift finder: a bowed photographic reel, inspired by Reelmark's visual navigation.
+   A fine yarn ribbon connects the seven actual occasion choices. */
+[data-theme=christmas] .editorial-occasions .occasion-opening{display:block;text-align:center;max-width:860px;margin:0 auto;padding:42px 0 18px;min-height:0}
+[data-theme=christmas] .editorial-occasions .occasion-opening h1{font-size:clamp(2.9rem,6vw,6.2rem);line-height:.97;letter-spacing:-.055em;margin:8px 0 17px}
+[data-theme=christmas] .editorial-occasions .occasion-opening h1 br{display:none}
+[data-theme=christmas] .editorial-occasions .occasion-opening p{margin:0 auto;max-width:540px;font-size:14px;line-height:1.65;text-wrap:balance}
+[data-theme=christmas] .editorial-occasions .occasion-book{gap:0;margin-top:12px;display:flex;min-width:0}
+[data-theme=christmas] .noel-reel-intro{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid #c6a56c6b;margin:0 0 17px;max-width:100%}
+[data-theme=christmas] .noel-reel-count{font:500 14px var(--display);color:#f5d596;white-space:nowrap}
+[data-theme=christmas] .noel-reel-wrap{position:relative;min-width:0;width:100%;isolation:isolate}
+[data-theme=christmas] .noel-reel-ribbon{position:absolute;top:4px;left:0;width:100%;height:175px;z-index:-1;pointer-events:none;opacity:.82}
+[data-theme=christmas] .occasion-index.noel-reel-index{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:clamp(7px,1.2vw,18px);padding:50px 4px 13px;align-items:start;overflow:visible;background:none;border:0;color:#fff0d5;min-width:0}
+[data-theme=christmas] .occasion-index.noel-reel-index button{display:flex;flex-direction:column;align-items:stretch;gap:6px;position:relative;min-width:0;padding:0 0 8px;border:0;border-bottom:1px solid #b89b6a90;background:none;color:#f4dfb9;text-align:left;transform:translateY(calc(-1 * var(--reel-lift))) rotate(var(--reel-angle));transform-origin:50% 70%;transition:transform .35s cubic-bezier(.2,.7,.2,1),color .2s,border-color .2s;z-index:1}
+[data-theme=christmas] .occasion-index.noel-reel-index button:hover,[data-theme=christmas] .occasion-index.noel-reel-index button[aria-pressed=true]{transform:translateY(calc(-1 * var(--reel-lift) - 9px)) rotate(0deg);color:#f5ce87;border-color:#f4c681;z-index:2}
+[data-theme=christmas] .noel-reel-photo{position:relative;width:100%;aspect-ratio:3/4.25;overflow:hidden;border:1px solid #c8aa7570;background:#243a30;box-shadow:0 11px 28px #0b241c85}
+[data-theme=christmas] .occasion-index.noel-reel-index button[aria-pressed=true] .noel-reel-photo{border-color:#f5d190;box-shadow:0 0 0 2px #813a44,0 12px 24px #0a1e19a6}
+[data-theme=christmas] .occasion-index.noel-reel-index .noel-reel-photo img{width:100%;height:100%;object-fit:cover;display:block;max-width:none;border:0;border-radius:0;aspect-ratio:auto;filter:saturate(1.09);transition:transform .4s ease}
+[data-theme=christmas] .occasion-index.noel-reel-index button:hover img{transform:scale(1.06)}
+[data-theme=christmas] .noel-reel-photo>span{position:absolute;top:7px;left:7px;background:#142c23c4;color:#ffe2ae;border:1px solid #c4a57199;font-size:9px;letter-spacing:.1em;padding:4px 5px}
+[data-theme=christmas] .occasion-index.noel-reel-index button strong{font:500 clamp(.8rem,1.2vw,1.05rem)/1.25 var(--display);overflow-wrap:anywhere;min-height:30px;color:inherit;padding:3px 2px}
+[data-theme=christmas] .occasion-index.noel-reel-index button i,[data-theme=christmas] .occasion-index.noel-reel-index button[aria-pressed=true] i{display:grid;place-items:center;position:absolute;bottom:6px;right:6px;left:auto;top:auto;width:26px;height:26px;border-radius:0;background:#71313b;color:#ffe2b0;border:1px solid #d4b074;opacity:1;transform:none;font-size:13px}
+[data-theme=christmas] .noel-reel-controls{display:flex;justify-content:center;align-items:center;gap:19px;margin:0 auto 24px;color:#e7c898;font:italic 13px Lora,Georgia,serif;text-align:center}
+[data-theme=christmas] .noel-reel-controls button{width:36px;height:36px;border:1px solid #bfa06c;border-radius:0;background:#203e32;color:#f9d5a0;font-size:19px;flex:none;cursor:pointer}
+[data-theme=christmas] .noel-reel-controls button:disabled{opacity:.38;cursor:default}
+[data-theme=christmas] .world-occasions .occasion-spread{border-radius:0;margin-top:0;border-top:2px solid #d0a66c;grid-template-columns:minmax(0,1fr) minmax(0,1fr);background:linear-gradient(110deg,#183c30,#2d3930 57%,#602a34);min-height:360px}
+[data-theme=christmas] .occasion-spread .occasion-sheet-photo{border-radius:0}
+[data-theme=christmas] .occasion-spread .occasion-sheet-photo img{border-radius:0}
+[data-theme=christmas] .world-occasions .occasion-note .editorial-link{border-radius:0}
+[data-theme=christmas] .world-occasions .occasion-photo-caption{border-radius:0}
+@media(max-width:760px){
+ [data-theme=christmas] .editorial-occasions .occasion-opening{padding:20px 0 15px}
+ [data-theme=christmas] .editorial-occasions .occasion-opening h1{font-size:clamp(2.8rem,10vw,4.3rem)}
+ [data-theme=christmas] .editorial-occasions .occasion-opening p{font-size:12px}
+ [data-theme=christmas] .noel-reel-ribbon{display:none}
+ [data-theme=christmas] .occasion-index.noel-reel-index{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;gap:10px;padding:12px 4px 15px;overscroll-behavior-x:contain}
+ [data-theme=christmas] .occasion-index.noel-reel-index::-webkit-scrollbar{display:none}
+ [data-theme=christmas] .occasion-index.noel-reel-index button{width:114px;flex:0 0 114px;transform:none;scroll-snap-align:center}
+ [data-theme=christmas] .occasion-index.noel-reel-index button[aria-pressed=true],[data-theme=christmas] .occasion-index.noel-reel-index button:hover{transform:translateY(-4px)}
+ [data-theme=christmas] .occasion-index.noel-reel-index button strong{font-size:13px;min-height:20px}
+ [data-theme=christmas] .noel-reel-controls{gap:9px;margin-bottom:17px;font-size:11px}
+ [data-theme=christmas] .world-occasions .occasion-spread{grid-template-columns:1fr;min-height:0}
+}
+@media(prefers-reduced-motion:reduce){[data-theme=christmas] .occasion-index.noel-reel-index button,[data-theme=christmas] .occasion-index.noel-reel-index img{transition:none}}
+/* Final visual clean-up: correct horizontal reel on phones, contrast the paper receipt and remove residual native controls. */
+[data-theme=christmas] .editorial-occasions .occasion-opening{max-width:1100px;padding-top:30px;padding-bottom:14px}
+[data-theme=christmas] .editorial-occasions .occasion-opening h1{font-size:clamp(2.8rem,5.2vw,5rem);text-wrap:balance}
+[data-theme=christmas] .noel-reel-photo{aspect-ratio:3/4.05}
+[data-theme=christmas] .noel-order-receipt p:not(.notice),[data-theme=christmas] .noel-order-receipt .item-copy{color:#263b2f}
+[data-theme=christmas] .noel-cart-drawer .drawer-body{background:linear-gradient(180deg,#17372ffb 8%,#17372ff3 52%,#17372fcf 100%),url('assets/winter-workshop.webp') 70% bottom/cover}
+[data-theme=christmas] .noel-workspace .dash-main .notification{background:none;border-radius:0;border-left:2px solid #b69b6699;padding:12px 12px;margin:0 0 10px}
+[data-theme=christmas] :is(.noel-cart-drawer,.noel-auth-shell,.noel-checkout-page,.noel-workspace) input:is([type=checkbox],[type=radio]){appearance:none;display:grid;place-items:center;background:#102e27;border:1px solid #d0ad73;border-radius:0}
+[data-theme=christmas] :is(.noel-cart-drawer,.noel-auth-shell,.noel-checkout-page,.noel-workspace) input[type=radio]{border-radius:50%}
+[data-theme=christmas] :is(.noel-cart-drawer,.noel-auth-shell,.noel-checkout-page,.noel-workspace) input:is([type=checkbox],[type=radio]):checked{background:#d9b579;border-color:#f2d49c}
+[data-theme=christmas] :is(.noel-cart-drawer,.noel-auth-shell,.noel-checkout-page,.noel-workspace) input[type=radio]:checked::after{content:"";width:7px;height:7px;background:#76323d;border-radius:50%}
+[data-theme=christmas] :is(.noel-cart-drawer,.noel-auth-shell,.noel-checkout-page,.noel-workspace) input[type=checkbox]:checked::after{content:"";width:4px;height:8px;border:solid #49262c;border-width:0 2px 2px 0;transform:translateY(-1px) rotate(45deg)}
+@media(max-width:760px){[data-theme=christmas] .editorial-occasions .occasion-opening{padding-top:20px}[data-theme=christmas] .editorial-occasions .occasion-opening h1{font-size:clamp(2.7rem,10vw,4rem)}[data-theme=christmas] .occasion-index.noel-reel-index{flex-direction:row;align-items:stretch;max-width:100%;width:100%;height:auto}[data-theme=christmas] .occasion-index.noel-reel-index button{flex:0 0 114px;min-width:114px;max-width:114px}}
+/* Auth recovery and confirmation belong to the same Noel form system. */
+[data-theme=christmas] .noel-auth-shell .noel-forgot{display:block;color:#e7c180;text-align:right;margin:-10px 0 17px auto;padding:6px 0;font-size:12px;text-decoration:underline;text-underline-offset:3px}
+[data-theme=christmas] .noel-auth-shell .noel-auth-back{font-size:12px;color:#e6c28b;padding:6px 0;margin:0 0 14px;text-decoration:none}
+[data-theme=christmas] .noel-auth-shell .noel-recovery-step{font-size:10px;letter-spacing:.13em;font-weight:600;color:#ddb777;border-bottom:1px solid #bf9d6b70;padding:10px 0 12px;margin-top:7px}
+[data-theme=christmas] .noel-auth-shell .noel-auth-copy{font-size:13px;line-height:1.65;color:#efd9b6;margin:0 0 24px;overflow-wrap:anywhere}
+[data-theme=christmas] .noel-auth-shell .noel-auth-hint{font-size:11px;color:#ccb99a;margin:-6px 0 17px;line-height:1.5}
+[data-theme=christmas] .noel-auth-shell .noel-resend{display:inline-block;margin:12px 17px 14px 0;font-size:12px;color:#e9c68c;text-decoration:underline;text-underline-offset:3px;padding:5px 0}
+[data-theme=christmas] .noel-auth-shell .noel-mfa{padding:15px 14px 9px;margin:8px 0 16px;background:#70313b83;border:1px solid #b99760}
+[data-theme=christmas] .noel-auth-shell .noel-mfa[hidden],[data-theme=christmas] .noel-auth-shell #noelMfaRecovery[hidden]{display:none!important}
+[data-theme=christmas] .noel-auth-shell .noel-mfa p{color:#f2dfbe;font-size:12px;line-height:1.5;margin:5px 0 13px}
+[data-theme=christmas] .noel-auth-shell .noel-mfa .noel-kicker{margin:0 0 6px}
+[data-theme=christmas] .noel-auth-shell .noel-mfa .textlink{font-size:11px;color:#e8be7e;margin-bottom:9px}
+[data-theme=christmas] .noel-auth-shell .noel-dev-otp{color:#ffdca4;border-left:2px solid #d7b477;padding-left:12px}
+[data-theme=christmas] .core-catalog .badge.out{background:#672d36e8;color:#fff1d6;border:1px solid #c49e6b}
+[data-theme=christmas] .noel-catalog-pages{display:flex;justify-content:space-between;align-items:center;gap:12px;border-top:1px solid #c6a66c9c;padding:18px 0 0;margin-top:25px;color:#e0c49b;font-size:12px;flex-wrap:wrap}
+[data-theme=christmas] .noel-catalog-pages>div{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+[data-theme=christmas] .noel-catalog-pages button{min-width:33px;height:34px;border:1px solid #bf9b64;background:#19382ee8;color:#ffe5b3;border-radius:0;font-size:12px}
+[data-theme=christmas] .noel-catalog-pages button[aria-current=page]{background:#79313d;color:#fff0d5;border-color:#e6bc7b}
+[data-theme=christmas] .noel-catalog-pages button:disabled{opacity:.4;cursor:default}

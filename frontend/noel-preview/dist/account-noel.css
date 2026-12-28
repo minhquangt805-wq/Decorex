@@ -1,0 +1,122 @@
+/* Noël journal · only signed-in customer pages. Chapter rail, route art and editorial surfaces. */
+[data-theme=christmas] .account-journal{--journal-ink:#f5e6c9;--journal-muted:#d4c3a0;--journal-gold:#d6ac65;--journal-pine:#163a30;--journal-ruby:#7a3541;display:block;position:relative;width:min(1440px,100%);max-width:1440px;padding:clamp(20px,4vw,50px) clamp(18px,5vw,72px) 76px;margin:auto;isolation:isolate;color:var(--journal-ink);min-height:80vh}
+[data-theme=christmas] .account-journal.seasonal-world>.world-scene{height:100%;max-height:none;mask-image:none}
+[data-theme=christmas] .account-journal .world-portrait{opacity:.86;filter:saturate(1.1) brightness(.91);background-position:70% 28%;background-size:cover}
+[data-theme=christmas] .account-journal .world-veil{background:linear-gradient(90deg,#102d26ed,#142f27ba 47%,#182d2675),linear-gradient(0deg,#102820ed,transparent 80%)}
+[data-theme=christmas] .account-journal .world-light{background:radial-gradient(ellipse at 76% 9%,#e5bd7740,transparent 48%),radial-gradient(ellipse at 7% 75%,#a743402c,transparent 44%)}
+[data-theme=christmas] .account-journal .journal-index.sidebar{position:relative;top:auto;padding:0;margin:0 0 25px;background:linear-gradient(110deg,#122d27ef,#263c31db 69%,#4b302ed8);border:1px solid #cba36a8c;border-radius:0;box-shadow:0 12px 35px #07171350;overflow:hidden}
+[data-theme=christmas] .account-journal .journal-index.sidebar::before{display:none}
+.account-journal .journal-identity{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:13px clamp(12px,2.4vw,27px);border-bottom:1px solid #c5a57151}
+[data-theme=christmas] .account-journal .journal-identity .profile{padding:0;border:0;display:flex;align-items:center;gap:12px;min-width:0}
+[data-theme=christmas] .account-journal .journal-identity .avatar{height:45px;width:45px;flex:none;font:500 18px/1 Georgia,serif;border:1px solid #e0bb77;outline:1px solid #e0bb7755;outline-offset:3px;background:radial-gradient(circle at 40% 30%,#e0bc76,#ad7844);color:#263d2e;box-shadow:0 5px 12px #0004}
+.account-journal .journal-identity .profile small{font-size:9px;letter-spacing:.1em;color:#dcb87e;margin-bottom:4px}
+.account-journal .journal-identity .profile b{font:500 18px/1.2 var(--display,Georgia,serif);color:#fff2d8;overflow-wrap:anywhere}
+.account-journal .journal-return,.account-journal .journal-signout{color:#e7c98e;font-size:11px;text-decoration:none;background:transparent;border:0;padding:8px 2px;cursor:pointer;white-space:nowrap}
+.account-journal .journal-return:hover,.account-journal .journal-signout:hover{text-decoration:underline;text-underline-offset:5px}
+.account-journal .journal-navigation{display:grid;grid-template-columns:1.2fr 1.25fr .9fr;gap:0;padding:17px 20px 14px}
+.account-journal .journal-nav-group{padding:0 15px;border-right:1px solid #c3a47240;min-width:0}.account-journal .journal-nav-group:last-child{border:0}
+.account-journal .journal-nav-group h3{font:italic 500 13px/1.3 Lora,Georgia,serif;letter-spacing:.01em;color:#eac887;margin:0 0 10px}
+.account-journal .journal-nav-group>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 11px}
+.account-journal .journal-chapter-link{display:flex;align-items:center;gap:7px;position:relative;min-width:0;padding:7px 0 7px 3px;color:#e5dac2;font-size:12px;text-decoration:none;border-bottom:1px solid transparent;transition:color .18s,border-color .18s,transform .18s}
+.account-journal .journal-chapter-link i{font-style:normal;color:#cca76d;flex:none;width:15px;text-align:center;font-size:15px}.account-journal .journal-chapter-link span{overflow-wrap:anywhere}
+.account-journal .journal-chapter-link:hover,.account-journal .journal-chapter-link.current{color:#fff2d0;border-color:#edc78b}.account-journal .journal-chapter-link:hover{transform:translateX(3px)}.account-journal .journal-chapter-link.current{font-weight:700}
+.account-journal .journal-chapter-link.current:before{content:"";width:4px;height:4px;position:absolute;right:1px;bottom:-2px;background:#edc78b;transform:rotate(45deg)}
+.account-journal .journal-index-edge{display:flex;align-items:center;justify-content:center;gap:10px;padding:5px 15px;color:#caab75;background:#0e241e66;font-size:8px;letter-spacing:.16em;white-space:nowrap}.account-journal .journal-index-edge i{height:1px;background:#b9916355;width:30px}
+[data-theme=christmas] .account-journal .journal-dash{display:grid;grid-template-columns:minmax(0,1fr);gap:0;min-width:0}
+[data-theme=christmas] .account-journal .journal-hero.welcome{grid-column:1/-1;position:relative;display:block;min-height:234px;padding:0;margin:0 0 24px;border:1px solid #c9a66d70;border-radius:0;background:#243b30;overflow:hidden;isolation:isolate;box-shadow:0 14px 35px #071a1466}
+[data-theme=christmas] .account-journal .journal-hero.welcome::before,[data-theme=christmas] .account-journal .journal-hero.welcome::after{display:none}
+.account-journal .journal-hero-illustration{position:absolute;inset:0;z-index:-3;background-image:var(--journal-art);background-position:var(--journal-art-position);background-size:cover;transform:scale(1.015);transition:transform .7s cubic-bezier(.18,.7,.19,1)}
+.account-journal .journal-hero:hover .journal-hero-illustration{transform:scale(1.035)}
+.account-journal .journal-hero-glow{position:absolute;inset:0;z-index:-2;background:linear-gradient(92deg,#132d27fa 0%,#18352ae9 35%,#263b3065 70%,#582f3620),linear-gradient(0deg,#0e2927a0,transparent 62%)}
+.account-journal .journal-hero-copy{position:relative;max-width:77%;padding:35px clamp(22px,4.5vw,65px) 30px}
+.account-journal .journal-titleline{display:flex;align-items:center;gap:8px;font-size:9px;letter-spacing:.15em;color:#f1cb88;font-weight:700;margin-bottom:13px}.account-journal .journal-titleline i{font-style:normal;font-size:11px}
+[data-theme=christmas] .account-journal .journal-hero .section-title{font:500 clamp(2.1rem,4.5vw,4.4rem)/1.03 var(--display,Georgia,serif);letter-spacing:-.045em;color:#fff3d8;margin:0 0 9px;max-width:740px;overflow-wrap:anywhere}
+.account-journal .journal-hero h2{font:italic 500 clamp(1.03rem,1.6vw,1.35rem)/1.35 Lora,Georgia,serif;color:#ebc68b;margin:0 0 13px}
+[data-theme=christmas] .account-journal .journal-hero p{font-size:13px;line-height:1.6;color:#e7d8be;max-width:430px;margin:0 0 15px}
+.account-journal .journal-api-note{font-size:10px;letter-spacing:.025em;color:#e5c68e;border-left:1px solid #cba76a;padding:2px 0 2px 8px;display:inline-block}
+.account-journal .journal-ribbonmark{position:absolute;right:clamp(14px,4vw,55px);top:50%;transform:translateY(-50%) rotate(-5deg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;width:108px;height:108px;background:radial-gradient(circle at 38% 26%,#9a514a,#682b37 72%);border:1px solid #edcb99;outline:1px solid #dfb5749c;outline-offset:5px;border-radius:50%;box-shadow:0 8px 25px #1b181657;color:#f7e5bf;pointer-events:none;z-index:-1}
+.account-journal .journal-ribbonmark span,.account-journal .journal-ribbonmark small{font-size:8px;letter-spacing:.11em}.account-journal .journal-ribbonmark strong{font:500 35px/1 Georgia,serif;color:#ecc47d}
+[data-theme=christmas] .account-journal .journal-hero [data-action=noel-replay]{position:absolute;right:17px;bottom:13px;left:auto;top:auto;font-size:10px;padding:7px 10px;min-height:32px;color:#fff0d0;background:#16392de8;border:1px solid #b58c53;z-index:1}
+.account-journal.journal-home .journal-hero{min-height:290px}.account-journal.journal-home .journal-hero-copy{padding-top:44px;padding-bottom:44px}
+.account-journal.journal-orders .journal-hero-glow,.account-journal.journal-after-sales .journal-hero-glow{background:linear-gradient(90deg,#4a252ef5,#412c2ee1 34%,#20372a55 72%,transparent),linear-gradient(0deg,#112820a0,transparent)}
+.account-journal.journal-custom .journal-hero{border-left:4px double #d2a86a}.account-journal.journal-custom .journal-hero-glow{background:linear-gradient(90deg,#182f28fa,#263a2add 36%,#251f1840 76%,#271b1420)}
+.account-journal.journal-wishlist .journal-hero-glow{background:linear-gradient(90deg,#512d36f7,#402f31df 39%,#652f3e30 77%,transparent)}
+.account-journal.journal-membership .journal-hero-glow{background:linear-gradient(90deg,#3a3828fa,#634a30dc 36%,#26382d6d 72%,transparent)}
+.account-journal.journal-support .journal-hero-glow{background:linear-gradient(90deg,#193c30fc,#214039de 40%,#4e2e1a40 80%,transparent)}
+.account-journal.journal-addresses .journal-hero-glow,.account-journal.journal-security .journal-hero-glow{background:linear-gradient(90deg,#142e32ed,#1c3a35ca 45%,#254a4568 80%,transparent)}
+[data-theme=christmas] .account-journal .journal-dash>.live-error{grid-column:1/-1}
+[data-theme=christmas] .account-journal .journal-dash .panel{position:relative;min-width:0;overflow-wrap:anywhere;margin:0 0 20px;padding:24px clamp(15px,2.5vw,32px);border:0;border-top:1px solid #d2ad7166;border-bottom:1px solid #d2ad7144;border-radius:0;background:linear-gradient(120deg,#173c31eb,#1d382de5 75%,#432d30a8);box-shadow:none;color:#f3e4c6}
+[data-theme=christmas] .account-journal .journal-dash .panel:hover{transform:none;translate:none;box-shadow:none}
+[data-theme=christmas] .account-journal .journal-dash .panel h3{font:500 clamp(1.25rem,2.25vw,1.85rem)/1.2 var(--display,Georgia,serif);color:#fff0cf;padding-bottom:9px;margin-bottom:12px;border-bottom:1px solid #bf9d6855}
+[data-theme=christmas] .account-journal .journal-dash .notification{border:0;border-bottom:1px dashed #cba16b55;margin:0;padding:15px 0;background:none;color:#f0dfbe}
+[data-theme=christmas] .account-journal .journal-dash .notification:last-child{border-bottom:0}.account-journal .journal-dash .notification b{color:#f6e7c8}
+.account-journal .journal-dash .field label{color:#eacb98;font-size:12px;letter-spacing:.02em}
+[data-theme=christmas] .account-journal .journal-dash .field :is(input:not([type=checkbox]):not([type=radio]),select,textarea){border:1px solid #c9a66a75;background:#102e27;color:#fff0d2;border-radius:3px;padding:10px 12px;min-width:0;max-width:100%}
+[data-theme=christmas] .account-journal .journal-dash .field :is(input,textarea)::placeholder{color:#c8b895}
+[data-theme=christmas] .account-journal .journal-dash .btn:not(.secondary){background:linear-gradient(120deg,#8b3947,#672d37);border:1px solid #d8ae79;color:#fff2d7;transition:transform .18s,filter .18s;box-shadow:0 3px 0 #3b2227;border-radius:3px}
+[data-theme=christmas] .account-journal .journal-dash .btn:not(.secondary):hover{filter:brightness(1.12);transform:translateY(-2px)}[data-theme=christmas] .account-journal .journal-dash .btn:not(.secondary):active{transform:translateY(2px)}
+[data-theme=christmas] .account-journal .journal-dash .textlink{color:#edd09a;text-underline-offset:4px}
+.account-journal .journal-dash .core-table-wrap{max-width:100%;overflow:auto}
+.account-journal.journal-orders .journal-dash>.panel,.account-journal.journal-after-sales .journal-dash>.panel{background:linear-gradient(100deg,#203a30ef,#223c31ec 84%,#64333a95);border-left:3px solid #b88c54}
+.account-journal.journal-orders .core-table tbody tr:hover,.account-journal.journal-after-sales .core-table tbody tr:hover{background:#d7b77b16}
+.account-journal.journal-custom .journal-dash>.panel{border-left:2px dashed #d2ae7270;background:linear-gradient(110deg,#283d30ef,#1c392de5 70%,#4d3b26aa)}
+.account-journal.journal-wishlist .journal-dash>.panel{display:grid;gap:0;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:30px;background:transparent;border-top:1px solid #d2ae72;padding:0}
+.account-journal.journal-wishlist .journal-dash>.panel .notification{position:relative;min-height:110px;background:linear-gradient(115deg,#5d303aaf,#15382dee);padding:20px 17px;border-bottom:1px solid #cba16b70}
+.account-journal.journal-wishlist .journal-dash>.panel .notification:before{content:"♡";display:block;color:#edc491;font-size:23px;margin:0 0 7px}
+.account-journal.journal-membership .journal-dash{grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:0 20px}
+.account-journal.journal-membership .journal-dash>.panel{background:radial-gradient(ellipse at 20% 20%,#8e704450,transparent 70%),linear-gradient(120deg,#3d3c2d,#1d3b31);border:1px solid #c49f6580}
+.account-journal.journal-membership .journal-dash>.panel .metric{font-family:var(--display,Georgia,serif);color:#f5cf85;font-size:clamp(2rem,4vw,3.2rem)}
+.account-journal.journal-support .journal-dash{grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:0 20px}
+.account-journal.journal-support .journal-dash>.panel{border-top:2px solid #d7b77d;background:linear-gradient(130deg,#3e3234f0,#1b382ef3);padding:20px 22px}
+.account-journal.journal-support .journal-dash .chat-bubble{background:#2b4a3e;color:#fff0d4;border-left:1px solid #cba878;border-radius:8px 8px 8px 1px;padding:11px 13px;max-width:96%}
+.account-journal.journal-support #localAiAnswer{white-space:pre-line}
+.account-journal.journal-profile .journal-dash>.panel,.account-journal.journal-addresses .journal-dash>.panel,.account-journal.journal-security .journal-dash>.panel{background:linear-gradient(120deg,#16372fef,#294738ed 75%,#343f35bb);border-left:2px solid #d7b77d9e}
+.account-journal.journal-profile .journal-dash>form.panel{max-width:900px;width:100%}
+.account-journal.journal-addresses .journal-dash{grid-template-columns:minmax(0,.83fr) minmax(0,1.17fr);gap:0 20px;align-items:start}
+.account-journal.journal-notifications .journal-dash>.panel{background:#18382eec;padding-top:6px}.account-journal.journal-notifications .journal-dash .notification{position:relative;padding-left:34px}
+.account-journal.journal-notifications .journal-dash .notification:before{content:"✧";position:absolute;left:2px;top:14px;color:#efc27d;font-size:20px}
+[data-theme=christmas] .account-journal .noel-account-index-head{border-top:1px solid #c5a87588;border-bottom:0;padding-top:16px;margin-bottom:8px}
+[data-theme=christmas] .account-journal .noel-account-links{grid-template-columns:1.35fr .9fr .8fr;grid-auto-rows:auto;gap:12px}
+[data-theme=christmas] .account-journal .noel-account-feature{min-height:240px;border:0;border-bottom:1px solid #dbb57596;background:#16372f}
+[data-theme=christmas] .account-journal .noel-account-feature:first-child{grid-row:auto;min-height:308px}
+[data-theme=christmas] .account-journal .noel-account-feature:nth-child(2){transform:translateY(25px);min-height:258px;border-radius:110px 110px 0 0}
+[data-theme=christmas] .account-journal .noel-account-feature:nth-child(3){transform:translateY(52px);min-height:230px}
+.account-journal.journal-home .noel-account-index{padding-bottom:66px}
+@media(max-width:1000px){.account-journal .journal-navigation{padding:13px 8px}.account-journal .journal-nav-group{padding:0 10px}.account-journal .journal-nav-group>div{grid-template-columns:1fr;gap:0}.account-journal .journal-hero-copy{max-width:82%}}
+@media(max-width:760px){
+ [data-theme=christmas] .account-journal{display:block;padding:16px 13px 46px;max-width:100%}
+ [data-theme=christmas] .account-journal .journal-index.sidebar{padding:0;margin-bottom:16px}
+ .account-journal .journal-identity{gap:8px;padding:12px 10px;flex-wrap:wrap}.account-journal .journal-identity .profile{order:0;flex:1 1 65%}
+ .account-journal .journal-return{order:2;font-size:10px;padding:0;flex-basis:100%}.account-journal .journal-signout{order:1;margin-left:auto;font-size:10px;padding:0}
+ [data-theme=christmas] .account-journal .journal-identity .avatar{height:35px;width:35px;font-size:15px}.account-journal .journal-identity .profile b{font-size:16px}
+ .account-journal .journal-navigation{display:flex;overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x proximity;padding:10px 3px}.account-journal .journal-nav-group{flex:0 0 min(75%,230px);scroll-snap-align:start;padding:0 13px}
+ .account-journal .journal-nav-group>div{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 10px}.account-journal .journal-nav-group h3{font-size:12px;margin-bottom:4px}
+ .account-journal .journal-chapter-link{font-size:10px;padding:7px 0;gap:4px}.account-journal .journal-chapter-link i{font-size:12px;width:12px}
+ .account-journal .journal-index-edge{font-size:7px;letter-spacing:.08em}
+ [data-theme=christmas] .account-journal .journal-hero.welcome{min-height:210px;padding:0;margin-bottom:15px}
+ .account-journal .journal-hero-copy{padding:24px 14px 38px;max-width:100%}
+ [data-theme=christmas] .account-journal .journal-hero .section-title{font-size:2rem;max-width:78%;line-height:1.02}
+ .account-journal .journal-titleline{font-size:7px;gap:5px;letter-spacing:.09em;margin-bottom:10px}.account-journal .journal-hero h2{font-size:1rem;max-width:85%;margin-bottom:9px}
+ [data-theme=christmas] .account-journal .journal-hero p{font-size:11px;line-height:1.4;max-width:92%;margin-bottom:10px}
+ .account-journal .journal-hero-glow{background:linear-gradient(90deg,#142f29f7,#17352ce3 62%,#2d3e2f65 100%)!important}
+ .account-journal .journal-ribbonmark{right:10px;top:38px;transform:rotate(-5deg);width:55px;height:55px;gap:3px;opacity:.9}
+ .account-journal .journal-ribbonmark strong{font-size:20px}.account-journal .journal-ribbonmark span,.account-journal .journal-ribbonmark small{font-size:6px}
+ [data-theme=christmas] .account-journal .journal-hero [data-action=noel-replay]{font-size:8px;right:8px;bottom:7px;min-height:24px;padding:3px 6px}.account-journal .journal-api-note{font-size:8px;max-width:95%}
+ [data-theme=christmas] .account-journal .journal-dash{grid-template-columns:minmax(0,1fr);gap:0}
+ [data-theme=christmas] .account-journal .journal-dash .panel{padding:15px 13px;margin-bottom:14px}
+ .account-journal.journal-wishlist .journal-dash>.panel{display:block;padding:0}.account-journal.journal-wishlist .journal-dash>.panel .notification{min-height:0;padding:13px 10px}
+ [data-theme=christmas] .account-journal .noel-account-links{grid-template-columns:1fr 1fr;gap:9px}
+ [data-theme=christmas] .account-journal .noel-account-feature:first-child{grid-column:1/-1;min-height:225px;padding:18px}
+ [data-theme=christmas] .account-journal .noel-account-feature:nth-child(2),[data-theme=christmas] .account-journal .noel-account-feature:nth-child(3){transform:none;padding:12px;min-height:160px;border-radius:0}
+ .account-journal.journal-home .noel-account-index{padding-bottom:0}
+}
+@media(prefers-reduced-motion:reduce){.account-journal .journal-hero-illustration,.account-journal .journal-chapter-link,.account-journal .journal-dash .btn{transition:none}}
+/* Keep the chapter rail light and discoverable instead of another dashboard box. */
+[data-theme=christmas] .account-journal .journal-index.sidebar{border:0;border-top:1px solid #cba36a9c;border-bottom:1px solid #cba36a9c;box-shadow:none}
+[data-theme=christmas] .account-journal .sidebar-edition{display:none!important}
+[data-theme=christmas] .account-journal .journal-identity{padding-block:10px}
+[data-theme=christmas] .account-journal .journal-navigation{padding-block:11px 10px}
+[data-theme=christmas] .account-journal .journal-hero.welcome{border:0;border-top:1px solid #c8a568;border-bottom:1px solid #c8a568;box-shadow:none}
+[data-theme=christmas] .account-journal.journal-home .journal-hero{min-height:270px}
+[data-theme=christmas] .account-journal.journal-home .journal-hero-copy{padding-block:30px}
+@media(max-width:760px){[data-theme=christmas] .account-journal .journal-navigation{scrollbar-width:thin;scrollbar-color:#c4a66f #19372e}[data-theme=christmas] .account-journal .journal-navigation::-webkit-scrollbar{height:3px}[data-theme=christmas] .account-journal .journal-navigation::-webkit-scrollbar-thumb{background:#c4a66f}[data-theme=christmas] .account-journal.journal-home .journal-hero-copy{padding-block:24px 38px}}
