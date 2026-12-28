@@ -149,7 +149,7 @@ public sealed class GhnShippingAdapter : IShippingProvider
         return new ShippingQuoteResult(ProviderName, IsSimulated: false, total, EstimatedDays: 3, DateTimeOffset.UtcNow.AddMinutes(30));
     }
 
-    public async Task<DispatchShipmentResult> CreateShipmentAsync(string orderNumber, ShippingQuoteRequest request, CancellationToken ct)
+    public async Task<DispatchShipmentResult> CreateShipmentAsync(string parcelReference, ShippingQuoteRequest request, CancellationToken ct)
     {
         EnsureConfigured();
         var toMap = await ResolveMappingAsync(request.ToProvinceCode, request.ToWardCode, ct);
@@ -161,7 +161,7 @@ public sealed class GhnShippingAdapter : IShippingProvider
         {
             payment_type_id = 2,
             required_note = "CHOXEMHANGKHONGTHU",
-            client_order_code = orderNumber,
+            client_order_code = parcelReference,
             to_ward_code = toMap.ExternalWardCode,
             to_district_id = int.Parse(toMap.ExternalDistrictId),
             cod_amount = request.CodAmountVnd,
@@ -182,6 +182,29 @@ public sealed class GhnShippingAdapter : IShippingProvider
         var data = doc.RootElement.GetProperty("data");
         var orderCode = data.GetProperty("order_code").GetString() ?? throw new ExternalProviderException(ProviderName, "GHN response missing order_code.");
         var totalFee = data.GetProperty("total_fee").GetInt64();
+        return new DispatchShipmentResult(ProviderName, IsSimulated: false, orderCode, totalFee);
+    }
+
+    public async Task<DispatchShipmentResult?> LookupShipmentByReferenceAsync(string parcelReference, CancellationToken ct)
+    {
+        EnsureConfigured();
+        using var httpReq = new HttpRequestMessage(HttpMethod.Post, $"{_live.GhnBaseUrl.TrimEnd('/')}/shiip/public-api/v2/shipping-order/detail-by-client-code");
+        httpReq.Headers.TryAddWithoutValidation("Token", _live.GhnApiToken);
+        httpReq.Headers.TryAddWithoutValidation("ShopId", _live.GhnShopId);
+        httpReq.Content = JsonContent.Create(new { client_order_code = parcelReference });
+
+        using var resp = await _http.SendAsync(httpReq, ct);
+        if (resp.StatusCode == HttpStatusCode.NotFound) return null;
+        if (!resp.IsSuccessStatusCode)
+        {
+            throw new ExternalProviderException(ProviderName, $"GHN lookup-by-client-code API returned HTTP {(int)resp.StatusCode}.");
+        }
+
+        using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+        if (!doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object) return null;
+        var orderCode = data.TryGetProperty("order_code", out var oc) ? oc.GetString() : null;
+        if (string.IsNullOrWhiteSpace(orderCode)) return null;
+        var totalFee = data.TryGetProperty("total_fee", out var tf) && tf.TryGetInt64(out var parsedFee) ? parsedFee : 0L;
         return new DispatchShipmentResult(ProviderName, IsSimulated: false, orderCode, totalFee);
     }
 

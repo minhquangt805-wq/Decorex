@@ -115,7 +115,7 @@ public sealed class FrontendCompletionController : ControllerBase
         StatusCode(StatusCodes.Status201Created, await _svc.DraftProductFromCustomRequestAsync(requestId, categoryId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, ct));
 
     [HttpPost("custom-requests/{requestId:guid}/cancel")]
-    [Authorize]
+    [Authorize(Policy = AppPolicies.SellerOrCustomer)]
     public async Task<IActionResult> CancelCustomRequest(Guid requestId, CancellationToken ct)
     {
         var role = User.IsInRole(AppRoles.Seller) ? AppRoles.Seller : AppRoles.Customer;
@@ -157,26 +157,26 @@ public sealed class FrontendCompletionController : ControllerBase
     }
 
     [HttpGet("orders/{orderId:guid}/payments")]
-    [Authorize]
+    [Authorize(Policy = AppPolicies.SellerOrCustomer)]
     public async Task<ActionResult<IReadOnlyList<PaymentTransactionDto>>> ListOrderPayments(Guid orderId, CancellationToken ct)
     {
-        var role = User.IsInRole(AppRoles.Seller) ? AppRoles.Seller : User.IsInRole(AppRoles.Owner) ? AppRoles.Owner : AppRoles.Customer;
+        var role = User.IsInRole(AppRoles.Seller) ? AppRoles.Seller : AppRoles.Customer;
         return Ok(await _svc.ListOrderPaymentsAsync(orderId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, role, ct));
     }
 
     [HttpGet("after-sales/cases")]
-    [Authorize]
+    [Authorize(Policy = AppPolicies.SellerOrCustomer)]
     public async Task<ActionResult<IReadOnlyList<AfterSalesCaseDto>>> ListAfterSalesCases(CancellationToken ct)
     {
-        var role = User.IsInRole(AppRoles.Seller) ? AppRoles.Seller : User.IsInRole(AppRoles.Owner) ? AppRoles.Owner : AppRoles.Customer;
+        var role = User.IsInRole(AppRoles.Seller) ? AppRoles.Seller : AppRoles.Customer;
         return Ok(await _svc.ListAfterSalesCasesAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!, role, ct));
     }
 
     [HttpGet("refunds")]
-    [Authorize]
+    [Authorize(Policy = AppPolicies.SellerOrCustomer)]
     public async Task<ActionResult<IReadOnlyList<RefundRecordDto>>> ListRefunds(CancellationToken ct)
     {
-        var role = User.IsInRole(AppRoles.Seller) ? AppRoles.Seller : User.IsInRole(AppRoles.Owner) ? AppRoles.Owner : AppRoles.Customer;
+        var role = User.IsInRole(AppRoles.Seller) ? AppRoles.Seller : AppRoles.Customer;
         return Ok(await _svc.ListRefundsAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!, role, ct));
     }
 

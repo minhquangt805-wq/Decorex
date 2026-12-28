@@ -6,6 +6,9 @@ using System.Text.Json.Serialization;
 using Decorex.Api.Contracts;
 using Decorex.Api.Data;
 using Decorex.Api.Domain.Enums;
+using Decorex.Api.Domain.Entities;
+using Decorex.Api.Services;
+using Microsoft.AspNetCore.TestHost;
 using Decorex.Api.Shared;
 using Decorex.Api.Shared.Adapters;
 using Microsoft.AspNetCore.Hosting;
@@ -20,33 +23,138 @@ namespace Decorex.Tests;
 
 public sealed class DecorexApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
+    private static readonly HashSet<string> AllowedDisposableDatabases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "decorex_test",
+        "decorex_empty_test",
+        "decorex_restore_drill",
+        "decorex_migration_test"
+    };
+
+    private static readonly HashSet<string> AllowedTestHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "127.0.0.1",
+        "localhost"
+    };
+
+    private readonly SemaphoreSlim _resetGate = new(1, 1);
+
     public static string TestConnectionString =>
         Environment.GetEnvironmentVariable("DECOREX_TEST_CONNECTION")
         ?? "Host=127.0.0.1;Port=55440;Database=decorex_test;Username=postgres;Password=postgres_dev_only";
 
+    public static void EnsureDisposableTestDatabaseOrThrow(string connectionString)
+    {
+        var csb = new Npgsql.NpgsqlConnectionStringBuilder(connectionString);
+        if (string.IsNullOrWhiteSpace(csb.Host) || !AllowedTestHosts.Contains(csb.Host))
+        {
+            throw new InvalidOperationException($"REFUSED: Test database reset blocked for non-local host '{csb.Host}'.");
+        }
+        if (string.IsNullOrWhiteSpace(csb.Database) || !AllowedDisposableDatabases.Contains(csb.Database))
+        {
+            throw new InvalidOperationException($"REFUSED: Test database reset blocked for non-allowlisted database '{csb.Database}'.");
+        }
+    }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        EnsureDisposableTestDatabaseOrThrow(TestConnectionString);
         builder.UseEnvironment("Development");
         builder.UseSetting("ConnectionStrings:DefaultConnection", TestConnectionString);
         builder.UseSetting("DevSeed:Enabled", "false");
+        // Ordinary integration tests invoke maintenance explicitly; do not let the wall-clock worker race them.
+        builder.ConfigureTestServices(services =>
+        {
+            foreach (var registration in services.Where(s => s.ServiceType == typeof(IHostedService)
+                && s.ImplementationType == typeof(OperationalBackgroundWorker)).ToList())
+                services.Remove(registration);
+        });
         builder.UseSetting("Swagger:Enabled", "true");
         builder.UseSetting("Providers:PaymentMode", "LocalSimulation");
         builder.UseSetting("Providers:ShippingMode", "LocalSimulation");
         builder.UseSetting("Providers:EmailMode", "LocalSimulation");
         builder.UseSetting("Providers:AiMode", "LocalSimulation");
         builder.UseSetting("Providers:SePayWebhookSecret", "test-sepay-secret-123");
+        builder.UseSetting("RateLimiting:AuthPermitLimit", "500");
     }
 
     public async Task InitializeAsync()
     {
+        EnsureDisposableTestDatabaseOrThrow(TestConnectionString);
+        // Delete the allowlisted disposable DB before booting the host. Startup applies migrations;
+        // migrating a stale prior test fixture first is wrong and can fail before EnsureDeletedAsync runs.
+        var connection = new Npgsql.NpgsqlConnectionStringBuilder(TestConnectionString);
+        var disposableName = connection.Database!;
+        connection.Database = "postgres";
+        connection.Pooling = false;
+        await using (var admin = new Npgsql.NpgsqlConnection(connection.ConnectionString))
+        {
+            await admin.OpenAsync();
+            await using var cmd = admin.CreateCommand();
+            // Name is an exact local allowlist entry validated above, not an arbitrary external DB identifier.
+            cmd.CommandText = $"DROP DATABASE IF EXISTS \"{disposableName}\" WITH (FORCE);";
+            await cmd.ExecuteNonQueryAsync();
+        }
         using var scope = Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await db.Database.EnsureDeletedAsync();
         var env = scope.ServiceProvider.GetRequiredService<IHostEnvironment>();
         var seedConfig = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["DevSeed:Enabled"] = "true" })
             .Build();
         await DevelopmentDataSeeder.SeedAsync(Services, env, seedConfig);
+    }
+
+    /// <summary>
+    /// Deterministically resets the disposable test database, fault injector, external simulator store,
+    /// and hub test hooks before each test so ZERO cross-test ordering dependency can occur.
+    /// Keeps static official 34/3,321 locality tables and __EFMigrationsHistory intact for speed.
+    /// </summary>
+    public async Task ResetToCleanSeedAsync()
+    {
+        EnsureDisposableTestDatabaseOrThrow(TestConnectionString);
+        await _resetGate.WaitAsync();
+        try
+        {
+            Services.GetRequiredService<SimulationFaultInjector>().Reset();
+            Services.GetRequiredService<ExternalSimulatorStore>().Reset();
+            Services.GetRequiredService<Decorex.Api.Shared.Hubs.ActiveHubConnectionRegistry>().OnBeforeRegisterTestHook = null;
+
+            using var scope = Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var conn = db.Database.GetDbConnection();
+            if (conn.State != System.Data.ConnectionState.Open) await conn.OpenAsync();
+
+            var tables = new List<string>();
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = @"
+                    SELECT tablename FROM pg_tables
+                    WHERE schemaname = 'public'
+                      AND tablename NOT IN ('__EFMigrationsHistory', 'LocalityProvinces', 'LocalityWards')
+                    ORDER BY tablename;";
+                await using var reader = await cmd.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    tables.Add($"\"{reader.GetString(0)}\"");
+                }
+            }
+
+            if (tables.Count > 0)
+            {
+                await using var trunc = conn.CreateCommand();
+                trunc.CommandText = $"TRUNCATE TABLE {string.Join(", ", tables)} RESTART IDENTITY CASCADE;";
+                await trunc.ExecuteNonQueryAsync();
+            }
+
+            var env = scope.ServiceProvider.GetRequiredService<IHostEnvironment>();
+            var seedConfig = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["DevSeed:Enabled"] = "true" })
+                .Build();
+            await DevelopmentDataSeeder.SeedAsync(Services, env, seedConfig);
+        }
+        finally
+        {
+            _resetGate.Release();
+        }
     }
 
     public new Task DisposeAsync() => Task.CompletedTask;
@@ -56,8 +164,10 @@ public sealed class DecorexApiFactory : WebApplicationFactory<Program>, IAsyncLi
 public sealed class DecorexPostgresCollection : ICollectionFixture<DecorexApiFactory> { }
 
 [Collection("DecorexPostgres")]
-public sealed class BackendFoundationTests
+public sealed class BackendFoundationTests : IAsyncLifetime
 {
+    public Task InitializeAsync() => _factory.ResetToCleanSeedAsync();
+    public Task DisposeAsync() => Task.CompletedTask;
     private readonly DecorexApiFactory _factory;
     private readonly HttpClient _client;
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web)
@@ -113,7 +223,7 @@ public sealed class BackendFoundationTests
         var ownerEditSettings = await owner.PutAsJsonAsync("/api/v1/store/settings", new UpdateStoreSettingsRequest(
             settings!.StoreNameVi, settings.StoreNameEn, settings.ContactPhone, settings.ContactEmail,
             settings.PickupAddressLine, settings.PickupProvinceCode, settings.PickupWardCode,
-            false, true, 2_000_000, 0, 30, 50, 30, 25, false, true, true));
+            false, true, 2_000_000, 0, 30, 50, 25, false, true, true));
         Assert.Equal(HttpStatusCode.Forbidden, ownerEditSettings.StatusCode);
 
         // 2. Seller CANNOT view Owner audit log or list/invite Sellers
@@ -151,7 +261,7 @@ public sealed class BackendFoundationTests
 
         var provinces = await _client.GetFromJsonAsync<List<ProvinceDto>>("/api/v1/localities/provinces", JsonOpts);
         Assert.NotNull(provinces);
-        Assert.Contains(provinces!, p => p.Code == "VN-HN");
+        Assert.Contains(provinces!, p => p.Code == "01");
 
         // Mismatched ward under wrong province -> 400 INVALID_LOCALITY
         var badAddr = await customer1.PostAsJsonAsync("/api/v1/addresses", new UpsertCustomerAddressRequest(
@@ -263,12 +373,12 @@ public sealed class BackendFoundationTests
 
         var ship2 = order.Shipments[1];
         (await seller.PostAsJsonAsync($"/api/v1/shipments/{ship2.Id}/dispatch", new DispatchShipmentRequest(CarrierMode.Ghn))).EnsureSuccessStatusCode();
-        (await seller.PostAsJsonAsync($"/api/v1/shipments/{ship2.Id}/cod-collection", new RecordCodCollectionRequest(ship2.CodExpectedVnd, "GHN-POD-01"))).EnsureSuccessStatusCode();
-        (await seller.PostAsJsonAsync($"/api/v1/shipments/{ship2.Id}/cod-remittance", new RecordCodRemittanceRequest(ship2.CodExpectedVnd, "VCB-REM-01"))).EnsureSuccessStatusCode();
 
-        // 9. Mark delivered + Customer confirms receipt (Q09) -> Completed
+        // 9. Mark delivered -> Record verified COD collection & remittance (FR-20) -> Customer confirms receipt (Q09) -> Completed
         (await seller.PostAsync($"/api/v1/shipments/{ship1.Id}/delivered", null)).EnsureSuccessStatusCode();
         (await seller.PostAsync($"/api/v1/shipments/{ship2.Id}/delivered", null)).EnsureSuccessStatusCode();
+        (await seller.PostAsJsonAsync($"/api/v1/shipments/{ship2.Id}/cod-collection", new RecordCodCollectionRequest(ship2.CodExpectedVnd, "GHN-POD-01"))).EnsureSuccessStatusCode();
+        (await seller.PostAsJsonAsync($"/api/v1/shipments/{ship2.Id}/cod-remittance", new RecordCodRemittanceRequest(ship2.CodExpectedVnd, "VCB-REM-01"))).EnsureSuccessStatusCode();
         (await customer1.PostAsync($"/api/v1/shipments/{ship1.Id}/confirm-receipt", null)).EnsureSuccessStatusCode();
         (await customer1.PostAsync($"/api/v1/shipments/{ship2.Id}/confirm-receipt", null)).EnsureSuccessStatusCode();
 
@@ -281,10 +391,17 @@ public sealed class BackendFoundationTests
         (await seller.PostAsJsonAsync($"/api/v1/reviews/{rev.Id}/reply", new SellerReplyReviewRequest("Cảm ơn bạn đã ủng hộ tiệm!"))).EnsureSuccessStatusCode();
 
         // 11. After-Sales Case + Inspection-Gated Restock + Refund Cap Guard
+        var missingLine = await customer1.PostAsJsonAsync("/api/v1/after-sales/cases", new OpenAfterSalesCaseRequest(order.Id, AfterSalesType.Return, "Missing line"));
+        Assert.Equal(HttpStatusCode.BadRequest, missingLine.StatusCode);
+        Assert.Contains("ITEM_QUANTITY_REQUIRED", await missingLine.Content.ReadAsStringAsync());
         var caseResp = await customer1.PostAsJsonAsync("/api/v1/after-sales/cases",
-            new OpenAfterSalesCaseRequest(order.Id, AfterSalesType.Return, "Minor yarn pull"));
+            new OpenAfterSalesCaseRequest(order.Id, AfterSalesType.Return, "Minor yarn pull", order.Items.First(i => i.VariantId == stockedVariant.Id).Id, 1));
         Assert.Equal(HttpStatusCode.Created, caseResp.StatusCode);
         var afterSales = await caseResp.Content.ReadFromJsonAsync<AfterSalesCaseDto>(JsonOpts);
+        var duplicateReturn = await customer1.PostAsJsonAsync("/api/v1/after-sales/cases", new OpenAfterSalesCaseRequest(order.Id, AfterSalesType.Return, "Duplicate quantity", afterSales!.OrderItemId, 1));
+        Assert.Equal(HttpStatusCode.Conflict, duplicateReturn.StatusCode);
+        Assert.Contains("EXCEEDS_REMAINING_ITEM_QTY", await duplicateReturn.Content.ReadAsStringAsync());
+
 
         var resolveResp = await seller.PatchAsJsonAsync($"/api/v1/after-sales/cases/{afterSales!.Id}/resolve",
             new ResolveAfterSalesCaseRequest(AfterSalesStatus.Resolved, InspectionPassed: true, RestoreStockIfEligible: true, "Approved partial refund"));
@@ -424,7 +541,7 @@ public sealed class BackendFoundationTests
         var inv = await invResp.Content.ReadFromJsonAsync<InviteSellerResponse>(JsonOpts);
 
         var acceptResp = await _client.PostAsJsonAsync("/api/v1/auth/accept-seller-invitation",
-            new AcceptSellerInvitationRequest(newSellerEmail, inv!.InvitationToken, "SellerPass@123"));
+            new AcceptSellerInvitationRequest(newSellerEmail, inv!.InvitationToken!, "SellerPass@123"));
         acceptResp.EnsureSuccessStatusCode();
         var accepted = await acceptResp.Content.ReadFromJsonAsync<AuthResponse>(JsonOpts);
         Assert.Contains("Seller", accepted!.User.Roles);
@@ -499,7 +616,7 @@ public sealed class BackendFoundationTests
         var inv = await (await owner.PostAsJsonAsync("/api/v1/owner/sellers/invite", new InviteSellerRequest(email, "Revoke Test")))
             .Content.ReadFromJsonAsync<InviteSellerResponse>(JsonOpts);
         var accepted = await (await _client.PostAsJsonAsync("/api/v1/auth/accept-seller-invitation",
-            new AcceptSellerInvitationRequest(email, inv!.InvitationToken, "SellerPass@123")))
+            new AcceptSellerInvitationRequest(email, inv!.InvitationToken!, "SellerPass@123")))
             .Content.ReadFromJsonAsync<AuthResponse>(JsonOpts);
 
         var tempSellerClient = _factory.CreateClient();
@@ -552,7 +669,36 @@ public sealed class BackendFoundationTests
         var maintResp = await seller.PostAsync("/api/v1/operations/run-maintenance?autoCompleteDays=0", null);
         maintResp.EnsureSuccessStatusCode();
         var maint = await maintResp.Content.ReadFromJsonAsync<Decorex.Api.Services.MaintenanceRunSummaryDto>(JsonOpts);
-        Assert.True(maint!.MembershipSnapshotsUpdated >= 1);
+        // The order is only Confirmed: it cannot earn qualifying spend before completion.
+        Assert.Equal(0, maint!.MembershipSnapshotsUpdated);
+        var now = DateTimeOffset.UtcNow;
+        var (weekKey, monthKey) = LoyaltyLeaderboardService.GetVietnamPeriodKeys(now);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            // Explicit qualifying ledger from a different, completed transaction. Never rely on another test.
+            db.SpendLedgerEntries.Add(new SpendLedgerEntry
+            {
+                CustomerId = pendingOrder.CustomerId,
+                SignedAmountVnd = 200_000,
+                Reason = "Independent completed-order spend fixture",
+                IdempotencyKey = $"maintenance-fixture:{Guid.NewGuid():N}",
+                PeriodWeekKey = weekKey,
+                PeriodMonthKey = monthKey,
+                OccurredAtUtc = now
+            });
+            await db.SaveChangesAsync();
+        }
+        var withLedger = await seller.PostAsync($"/api/v1/operations/run-maintenance?yearMonth={monthKey}", null);
+        withLedger.EnsureSuccessStatusCode();
+        var updated = await withLedger.Content.ReadFromJsonAsync<MaintenanceRunSummaryDto>(JsonOpts);
+        Assert.Equal(1, updated!.MembershipSnapshotsUpdated);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var snapshot = await db.MembershipSnapshots.SingleAsync(x => x.CustomerId == pendingOrder.CustomerId && x.YearMonth == monthKey);
+            Assert.Equal(200_000L, snapshot.QualifyingNetSpendVnd);
+        }
 
         // 5. Real SePayPaymentAdapter contract verification (no live credentials required)
         var sepayAdapter = new SePayPaymentAdapter(
@@ -570,11 +716,16 @@ public sealed class BackendFoundationTests
     {
         var seller = await CreateAuthenticatedClientAsync(DevelopmentDataSeeder.SellerEmail);
 
-        // 1. Self-register fresh customer -> Forgot Password -> Reset Password -> Login with new password
+        // 1. Self-register fresh customer (with required policy acceptance + OTP) -> Forgot Password -> Reset Password -> Login with new password
         var email = $"fresh-{Guid.NewGuid():N}@decorex.local";
+        var regPolicies = await _client.GetFromJsonAsync<List<RegistrationPolicyItemDto>>("/api/v1/policies/registration", JsonOpts);
+        var acceptedPolicies = regPolicies!.Select(p => new AcceptedPolicyInput(p.Slug, p.VersionNumber)).ToList();
         var regResp = await _client.PostAsJsonAsync("/api/v1/auth/register",
-            new RegisterCustomerRequest(email, "InitialPass@123", "Le Hoang Nam", "vi"));
+            new RegisterCustomerRequest(email, "InitialPass@123", "Le Hoang Nam", "vi", acceptedPolicies));
         Assert.Equal(HttpStatusCode.Created, regResp.StatusCode);
+        var regBody = await regResp.Content.ReadFromJsonAsync<RegisterCustomerResponse>(JsonOpts);
+        (await _client.PostAsJsonAsync("/api/v1/auth/verify-email",
+            new VerifyEmailRequest(email, regBody!.DevVerificationOtp!, false))).EnsureSuccessStatusCode();
 
         var forgotResp = await _client.PostAsJsonAsync("/api/v1/auth/forgot-password", new ForgotPasswordRequest(email));
         forgotResp.EnsureSuccessStatusCode();

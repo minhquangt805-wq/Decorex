@@ -24,7 +24,8 @@ public sealed record UpdateProductRequest(
     [Required] Guid CategoryId,
     Guid? OccasionId,
     bool IsPublished,
-    string? PrimaryImageUrl);
+    string? PrimaryImageUrl,
+    List<Guid>? OccasionIds = null);
 
 public sealed record UpsertCategoryRequest(
     [Required, MaxLength(100)] string Slug,
@@ -88,7 +89,8 @@ public sealed record PaymentTransactionDto(
     long AmountVnd,
     PaymentTransactionStatus Status,
     bool IsSimulated,
-    DateTimeOffset ReceivedAtUtc);
+    DateTimeOffset ReceivedAtUtc,
+    Guid? ParentPaymentTransactionId = null);
 
 // --- Review Summary & Moderation (B13 / FR-24) ---
 public sealed record ProductReviewSummaryDto(

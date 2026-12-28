@@ -9,6 +9,7 @@ using Decorex.Api.Shared;
 using Decorex.Api.Shared.Adapters;
 using Decorex.Api.Shared.Hubs;
 using Decorex.Api.Shared.Security;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.Identity;
@@ -48,6 +49,40 @@ builder.Services.ConfigureApplicationCookie(options =>
     options.Cookie.Name = "decorex.auth";
     options.Cookie.HttpOnly = true;
     options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Events.OnValidatePrincipal = async ctx =>
+    {
+        // A-P0-11: Fail-closed per-request Cookie validation (mandatory sid + SecurityStamp + active UserSession)
+        var userId = ctx.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+        var tokenStamp = ctx.Principal?.FindFirstValue("security_stamp");
+        var sidRaw = ctx.Principal?.FindFirstValue("sid");
+        if (string.IsNullOrWhiteSpace(userId) ||
+            string.IsNullOrWhiteSpace(tokenStamp) ||
+            string.IsNullOrWhiteSpace(sidRaw) ||
+            !Guid.TryParse(sidRaw, out var sid))
+        {
+            ctx.RejectPrincipal();
+            await ctx.HttpContext.SignOutAsync(IdentityConstants.ApplicationScheme);
+            return;
+        }
+
+        var userManager = ctx.HttpContext.RequestServices.GetRequiredService<UserManager<ApplicationUser>>();
+        var user = await userManager.FindByIdAsync(userId);
+        if (user is null || !user.IsActive || !string.Equals(user.SecurityStamp, tokenStamp, StringComparison.Ordinal))
+        {
+            ctx.RejectPrincipal();
+            await ctx.HttpContext.SignOutAsync(IdentityConstants.ApplicationScheme);
+            return;
+        }
+
+        var db = ctx.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+        var sessionActive = await db.UserSessions.AnyAsync(
+            s => s.Id == sid && s.UserId == userId && !s.IsRevoked && s.ExpiresAtUtc > DateTimeOffset.UtcNow);
+        if (!sessionActive)
+        {
+            ctx.RejectPrincipal();
+            await ctx.HttpContext.SignOutAsync(IdentityConstants.ApplicationScheme);
+        }
+    };
     options.Events.OnRedirectToLogin = ctx =>
     {
         ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -115,12 +150,16 @@ builder.Services.AddAuthentication(options =>
             },
             OnTokenValidated = async context =>
             {
-                // Enforce immediate session revocation when account is locked or password changed (ADR-08)
+                // A-P0-11: Fail-closed JWT validation — userId, security_stamp, and sid are ALL mandatory
                 var userId = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
                 var tokenStamp = context.Principal?.FindFirstValue("security_stamp");
-                if (string.IsNullOrWhiteSpace(userId))
+                var sidRaw = context.Principal?.FindFirstValue("sid");
+                if (string.IsNullOrWhiteSpace(userId) ||
+                    string.IsNullOrWhiteSpace(tokenStamp) ||
+                    string.IsNullOrWhiteSpace(sidRaw) ||
+                    !Guid.TryParse(sidRaw, out var sid))
                 {
-                    context.Fail("Missing user identifier.");
+                    context.Fail("Missing required session claims (sub, security_stamp, sid).");
                     return;
                 }
                 var userManager = context.HttpContext.RequestServices.GetRequiredService<UserManager<ApplicationUser>>();
@@ -128,6 +167,15 @@ builder.Services.AddAuthentication(options =>
                 if (user is null || !user.IsActive || !string.Equals(user.SecurityStamp, tokenStamp, StringComparison.Ordinal))
                 {
                     context.Fail("Session has been revoked or account is inactive.");
+                    return;
+                }
+
+                var db = context.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+                var sessionActive = await db.UserSessions.AnyAsync(
+                    s => s.Id == sid && s.UserId == userId && !s.IsRevoked && s.ExpiresAtUtc > DateTimeOffset.UtcNow);
+                if (!sessionActive)
+                {
+                    context.Fail("Device session has been revoked or expired.");
                 }
             }
         };
@@ -140,6 +188,7 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy(AppPolicies.SellerOnly, p => p.RequireRole(AppRoles.Seller));
     options.AddPolicy(AppPolicies.CustomerOnly, p => p.RequireRole(AppRoles.Customer));
     options.AddPolicy(AppPolicies.OwnerOrSeller, p => p.RequireRole(AppRoles.Owner, AppRoles.Seller));
+    options.AddPolicy(AppPolicies.SellerOrCustomer, p => p.RequireRole(AppRoles.Seller, AppRoles.Customer));
     options.AddPolicy(AppPolicies.AuthenticatedUser, p => p.RequireAuthenticatedUser());
 });
 
@@ -155,7 +204,14 @@ builder.Services.AddCors(options =>
             .AllowCredentials());
 });
 
-// Controllers, ProblemDetails, JSON Enum strings
+// Controllers, ProblemDetails, JSON Enum strings & Fail-Closed Cookie CSRF
+builder.Services.AddAntiforgery(options =>
+{
+    options.HeaderName = "X-CSRF-TOKEN";
+    options.Cookie.Name = "decorex.csrf.secret";
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+});
 builder.Services.AddControllers()
     .AddJsonOptions(options =>
     {
@@ -185,7 +241,9 @@ builder.Services.AddSwaggerGen(options =>
     });
 });
 
-// SignalR realtime contracts
+// SignalR realtime contracts & ASP.NET Core Data Protection (for MFA secret encryption at rest)
+builder.Services.AddDataProtection();
+builder.Services.AddSingleton<ActiveHubConnectionRegistry>();
 builder.Services.AddSignalR();
 
 // Health Checks (/health/live and /health/ready)
@@ -196,6 +254,7 @@ builder.Services.AddHealthChecks()
 builder.Services.Configure<ProviderOptions>(builder.Configuration.GetSection(ProviderOptions.SectionName));
 builder.Services.Configure<LiveProviderSettings>(builder.Configuration.GetSection("LiveProviders"));
 builder.Services.AddSingleton<SimulationFaultInjector>();
+builder.Services.AddSingleton<ExternalSimulatorStore>();
 builder.Services.AddHttpClient<GhnShippingAdapter>();
 builder.Services.AddHttpClient<OpenAiCompatibleFreeAiAdapter>();
 
@@ -249,6 +308,9 @@ builder.Services.AddScoped<CheckoutPaymentShippingService>();
 builder.Services.AddScoped<EngagementAndSupportService>();
 builder.Services.AddScoped<OperationalMaintenanceService>();
 builder.Services.AddScoped<FrontendCompletionService>();
+builder.Services.AddScoped<SupportChatService>();
+builder.Services.AddScoped<Cluster6ExchangeReviewService>();
+builder.Services.AddScoped<LoyaltyLeaderboardService>();
 builder.Services.AddHostedService<OperationalBackgroundWorker>();
 
 var app = builder.Build();
@@ -268,6 +330,39 @@ if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger
 app.UseCors("FrontendCors");
 app.UseRateLimiter();
 app.UseAuthentication();
+
+// P0 #4: Fail-closed CSRF validation for Cookie-authenticated mutating requests (POST/PUT/PATCH/DELETE)
+app.Use(async (context, next) =>
+{
+    var method = context.Request.Method;
+    var isMutating = HttpMethods.IsPost(method) || HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method);
+    var authHeader = context.Request.Headers.Authorization.FirstOrDefault();
+    var isBearer = !string.IsNullOrEmpty(authHeader) && authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase);
+
+    if (isMutating && !isBearer && context.User.Identity?.IsAuthenticated == true)
+    {
+        var antiforgery = context.RequestServices.GetRequiredService<Microsoft.AspNetCore.Antiforgery.IAntiforgery>();
+        try
+        {
+            await antiforgery.ValidateRequestAsync(context);
+        }
+        catch (Microsoft.AspNetCore.Antiforgery.AntiforgeryValidationException)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await context.Response.WriteAsJsonAsync(new Microsoft.AspNetCore.Mvc.ProblemDetails
+            {
+                Type = "https://decorex.local/errors/csrf-token-invalid",
+                Title = "CSRF_TOKEN_INVALID",
+                Status = StatusCodes.Status403Forbidden,
+                Detail = "Missing or invalid X-CSRF-TOKEN header for cookie-authenticated mutating request."
+            });
+            return;
+        }
+    }
+
+    await next();
+});
+
 app.UseAuthorization();
 
 app.MapControllers();

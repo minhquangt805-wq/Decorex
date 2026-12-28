@@ -94,7 +94,7 @@ public sealed class EmptyStoreOperationalTests
         Assert.NotNull(inv);
 
         var acceptResp = await guest.PostAsJsonAsync("/api/v1/auth/accept-seller-invitation",
-            new AcceptSellerInvitationRequest("founder-seller@decorex.local", inv!.InvitationToken, "SellerSecret@123"));
+            new AcceptSellerInvitationRequest("founder-seller@decorex.local", inv!.InvitationToken!, "SellerSecret@123"));
         acceptResp.EnsureSuccessStatusCode();
 
         // --- STEP 2 & 3: Seller first-login onboarding & store configuration ---
@@ -150,14 +150,14 @@ public sealed class EmptyStoreOperationalTests
         Assert.Equal(HttpStatusCode.Conflict, publishBeforeConfig.StatusCode);
         Assert.Contains("PREREQUISITE_MISSING", await publishBeforeConfig.Content.ReadAsStringAsync());
 
-        // Seller now configures Store Settings (brand, contact, pickup locality, deposits, COD) & verifies providers
+        // Seller now configures Store Settings (brand, contact, official 2-tier pickup locality, deposits, COD) & verifies providers
         (await seller.PutAsJsonAsync("/api/v1/store/settings", new UpdateStoreSettingsRequest(
             "Tiệm Len Mới Khai Trương", "Fresh Handmade Wool Studio",
             "0909888777", "founder-seller@decorex.local",
-            "25 Lý Thường Kiệt", "VN-HN", "VN-HN-001",
+            "25 Lý Thường Kiệt", "01", "00004",
             IsStorePaused: false, CodEnabled: true, MaxCodAmountVnd: 1_500_000,
             DefaultCatalogDepositPercent: 0, MadeToOrderDepositPercent: 30, CustomOrderDepositPercent: 50,
-            PaymentHoldMinutes: 30, GlobalBackorderCapacityLimit: 20,
+            GlobalBackorderCapacityLimit: 20,
             ManualAlternateCarrierEnabled: false, LoyaltyProgramEnabled: true, FreeAiAssistantEnabled: true))).EnsureSuccessStatusCode();
         (await seller.PostAsync("/api/v1/store/verify-providers", null)).EnsureSuccessStatusCode();
 
@@ -168,9 +168,19 @@ public sealed class EmptyStoreOperationalTests
         var sellerChecklistAfter = await seller.GetFromJsonAsync<OnboardingChecklistDto>("/api/v1/onboarding/checklist", JsonOpts);
         Assert.True(sellerChecklistAfter!.Completed);
 
-        // --- STEP 7: Customer registers, discovers published product, verifies private vs public media, places & pays order ---
-        (await guest.PostAsJsonAsync("/api/v1/auth/register",
-            new RegisterCustomerRequest("first-buyer@decorex.local", "BuyerPass@123", "Pham Thao Vy", "vi"))).EnsureSuccessStatusCode();
+        // --- STEP 7: Customer registers with required policies + verifies email OTP, discovers published product, places & pays order ---
+        var regPolicies = await guest.GetFromJsonAsync<List<RegistrationPolicyItemDto>>("/api/v1/policies/registration", JsonOpts);
+        Assert.NotNull(regPolicies);
+        Assert.NotEmpty(regPolicies!);
+        var regResp = await guest.PostAsJsonAsync("/api/v1/auth/register",
+            new RegisterCustomerRequest("first-buyer@decorex.local", "BuyerPass@123", "Pham Thao Vy", "vi",
+                regPolicies.Select(p => new AcceptedPolicyInput(p.Slug, p.VersionNumber)).ToList()));
+        regResp.EnsureSuccessStatusCode();
+        var regBody = await regResp.Content.ReadFromJsonAsync<RegisterCustomerResponse>(JsonOpts);
+        Assert.True(regBody!.EmailVerificationRequired);
+        Assert.NotNull(regBody.DevVerificationOtp);
+        (await guest.PostAsJsonAsync("/api/v1/auth/verify-email",
+            new VerifyEmailRequest("first-buyer@decorex.local", regBody.DevVerificationOtp!, IssueCookie: false))).EnsureSuccessStatusCode();
         var customer = await LoginAsync(factory, "first-buyer@decorex.local", "BuyerPass@123");
 
         // Customer cannot upload PublicCatalog media (403 Forbidden!)
@@ -199,8 +209,11 @@ public sealed class EmptyStoreOperationalTests
         Assert.NotNull(discovered);
         Assert.Equal(publicMedia.DownloadUrl, discovered!.PrimaryImageUrl);
 
+        var hcmWards = await guest.GetFromJsonAsync<List<WardDto>>("/api/v1/localities/provinces/79/wards?limit=5", JsonOpts);
+        Assert.NotNull(hcmWards);
+        Assert.NotEmpty(hcmWards!);
         var custAddr = await (await customer.PostAsJsonAsync("/api/v1/addresses",
-            new UpsertCustomerAddressRequest("Pham Thao Vy", "0955555555", "VN-HCM", "VN-HCM-001", "99 Dong Khoi", true)))
+            new UpsertCustomerAddressRequest("Pham Thao Vy", "0955555555", "79", hcmWards[0].Code, "99 Dong Khoi", true)))
             .Content.ReadFromJsonAsync<CustomerAddressDto>(JsonOpts);
 
         (await customer.PostAsJsonAsync("/api/v1/cart/items", new AddCartItemRequest(discovered.Variants[0].Id, 1))).EnsureSuccessStatusCode();

@@ -30,7 +30,7 @@ public sealed record MediaAssetDto(
 [Tags("15. Public & Private Media Gateway (ADR-06)")]
 public sealed class MediaController : ControllerBase
 {
-    private const long MaxUploadBytes = 5 * 1024 * 1024; // 5 MB
+    private const long MaxUploadBytes = 10 * 1024 * 1024; // 10 MB (covers chat images up to 10MB per C01/C45)
     private static readonly HashSet<string> AllowedContentTypes = new(StringComparer.OrdinalIgnoreCase)
     {
         "image/jpeg", "image/png", "image/webp", "application/pdf"
@@ -55,21 +55,66 @@ public sealed class MediaController : ControllerBase
         [FromForm] Guid? relatedEntityId = null,
         CancellationToken ct = default)
     {
-        if (scope == MediaAccessScope.PublicCatalog && !User.IsInRole(AppRoles.Seller))
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
+        var isSeller = User.IsInRole(AppRoles.Seller);
+        var isOwner = User.IsInRole(AppRoles.Owner);
+
+        // Role & ADR-08 scope isolation on upload:
+        // - PublicCatalog & PrivateShipmentProof: Seller only
+        // - Private* commerce scopes: Owner strictly DENIED (zero private commerce access)
+        if (scope == MediaAccessScope.PublicCatalog && !isSeller)
         {
             throw new UnauthorizedAccessException("Only Seller may upload public catalog product images.");
         }
+        if (scope == MediaAccessScope.PrivateShipmentProof && !isSeller)
+        {
+            throw new UnauthorizedAccessException("Only Seller may upload private shipment proofs.");
+        }
+        if (IsPrivateCommerceScope(scope) && isOwner && !isSeller)
+        {
+            throw new UnauthorizedAccessException("Owner is not authorized to upload private commerce media.");
+        }
+
         if (file is null || file.Length == 0)
         {
             throw new DomainException("EMPTY_FILE", "Uploaded file is empty.");
         }
         if (file.Length > MaxUploadBytes)
         {
-            throw new DomainException("FILE_TOO_LARGE", "File exceeds the 5 MB limit.");
+            throw new DomainException("FILE_TOO_LARGE", "File exceeds the 10 MB limit.");
         }
         if (!AllowedContentTypes.Contains(file.ContentType))
         {
             throw new DomainException("UNSUPPORTED_MEDIA_TYPE", $"Content type '{file.ContentType}' is not allowed.");
+        }
+
+        // Strict purpose-based ContentType guard: PDF is blocked on image-only scopes
+        if (file.ContentType.Equals("application/pdf", StringComparison.OrdinalIgnoreCase) &&
+            scope is MediaAccessScope.PublicCatalog or MediaAccessScope.PublicReview or MediaAccessScope.PublicAvatar or MediaAccessScope.PrivateSupportChat)
+        {
+            throw new DomainException("UNSUPPORTED_SCOPE_MEDIA_TYPE", $"Scope '{scope}' accepts image files (JPEG, PNG, WebP) only.");
+        }
+
+        // Upload-side relatedEntityId ownership verification (prevents IDOR linking to another customer's entity!)
+        if (relatedEntityId.HasValue && !isSeller)
+        {
+            var canAttach = scope switch
+            {
+                MediaAccessScope.PrivateCustomRequest => await _db.CustomDesignRequests
+                    .AnyAsync(r => r.Id == relatedEntityId.Value && r.CustomerId == userId, ct),
+                MediaAccessScope.PrivateSupportChat => await _db.SupportConversations
+                    .AnyAsync(c => c.Id == relatedEntityId.Value && c.CustomerId == userId, ct),
+                MediaAccessScope.PrivateAfterSales => await _db.AfterSalesCases
+                    .Join(_db.Orders, c => c.OrderId, o => o.Id, (c, o) => new { c.Id, c.OpenedByUserId, o.CustomerId })
+                    .AnyAsync(x => x.Id == relatedEntityId.Value && (x.OpenedByUserId == userId || x.CustomerId == userId), ct),
+                MediaAccessScope.PublicReview => await _db.ProductReviews
+                    .AnyAsync(r => r.Id == relatedEntityId.Value && r.CustomerId == userId, ct),
+                _ => true
+            };
+            if (!canAttach)
+            {
+                throw new UnauthorizedAccessException("You are not authorized to attach media to the specified resource.");
+            }
         }
 
         // Magic-byte verification so spoofed Content-Type headers are rejected
@@ -81,13 +126,13 @@ public sealed class MediaController : ControllerBase
             throw new DomainException("INVALID_FILE_SIGNATURE", "File binary signature does not match the declared media type.");
         }
 
-        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
         var storageRoot = Path.Combine(_env.ContentRootPath, "private-media");
         Directory.CreateDirectory(storageRoot);
 
+        // Derive on-disk extension strictly from validated ContentType (never trust client filename extension!)
         var assetId = Guid.NewGuid();
-        var safeExt = Path.GetExtension(file.FileName);
-        var storageKey = $"{assetId:N}{safeExt}";
+        var canonicalExt = GetCanonicalExtension(file.ContentType);
+        var storageKey = $"{assetId:N}{canonicalExt}";
         var fullPath = Path.Combine(storageRoot, storageKey);
 
         await System.IO.File.WriteAllBytesAsync(fullPath, bytes, ct);
@@ -119,7 +164,7 @@ public sealed class MediaController : ControllerBase
         var asset = await _db.PrivateMediaAssets.FirstOrDefaultAsync(m => m.Id == mediaId, ct)
             ?? throw new KeyNotFoundException("Media asset not found.");
 
-        if (asset.Scope is MediaAccessScope.PrivateCustomRequest or MediaAccessScope.PrivateAfterSales or MediaAccessScope.PrivateShipmentProof)
+        if (IsPrivateCommerceScope(asset.Scope))
         {
             if (User.Identity?.IsAuthenticated != true)
             {
@@ -128,6 +173,12 @@ public sealed class MediaController : ControllerBase
 
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
             var isSeller = User.IsInRole(AppRoles.Seller);
+            var isOwner = User.IsInRole(AppRoles.Owner);
+            if (isOwner && !isSeller)
+            {
+                throw new UnauthorizedAccessException("Owner is not authorized to access private commerce media.");
+            }
+
             var isOwnerOfFile = asset.OwnerUserId == userId;
             var isRelatedCustomer = false;
             if (!isOwnerOfFile && !isSeller && asset.RelatedEntityId.HasValue)
@@ -137,10 +188,13 @@ public sealed class MediaController : ControllerBase
                     MediaAccessScope.PrivateCustomRequest => await _db.CustomDesignRequests
                         .AnyAsync(r => r.Id == asset.RelatedEntityId.Value && r.CustomerId == userId, ct),
                     MediaAccessScope.PrivateAfterSales => await _db.AfterSalesCases
-                        .AnyAsync(c => c.Id == asset.RelatedEntityId.Value && c.OpenedByUserId == userId, ct),
+                        .Join(_db.Orders, c => c.OrderId, o => o.Id, (c, o) => new { c.Id, c.OpenedByUserId, o.CustomerId })
+                        .AnyAsync(x => x.Id == asset.RelatedEntityId.Value && (x.OpenedByUserId == userId || x.CustomerId == userId), ct),
                     MediaAccessScope.PrivateShipmentProof => await _db.Shipments
                         .Join(_db.Orders, s => s.OrderId, o => o.Id, (s, o) => new { s.Id, o.CustomerId })
                         .AnyAsync(x => x.Id == asset.RelatedEntityId.Value && x.CustomerId == userId, ct),
+                    MediaAccessScope.PrivateSupportChat => await _db.SupportConversations
+                        .AnyAsync(c => c.Id == asset.RelatedEntityId.Value && c.CustomerId == userId, ct),
                     _ => false
                 };
             }
@@ -148,6 +202,20 @@ public sealed class MediaController : ControllerBase
             if (!isOwnerOfFile && !isSeller && !isRelatedCustomer)
             {
                 throw new UnauthorizedAccessException("You are not authorized to access this private media asset.");
+            }
+        }
+        else if (asset.Scope == MediaAccessScope.PublicReview)
+        {
+            // Staged, hidden or media-moderated review assets are never public, even with a guessed file ID.
+            var mediaIdStr = asset.Id.ToString();
+            var review = await _db.ProductReviews.Where(r => (r.MediaIdsJson != null && r.MediaIdsJson.Contains(mediaIdStr)) ||
+                (r.SupplementMediaIdsJson != null && r.SupplementMediaIdsJson.Contains(mediaIdStr)))
+                .Select(r => new { r.CustomerId, r.IsHidden, r.IsMediaHidden }).FirstOrDefaultAsync(ct);
+            if (review is null || review.IsHidden || review.IsMediaHidden)
+            {
+                var callerId = User.Identity?.IsAuthenticated == true ? User.FindFirstValue(ClaimTypes.NameIdentifier) : null;
+                var isSeller = User.IsInRole(AppRoles.Seller);
+                if (!isSeller && callerId != (review?.CustomerId ?? asset.OwnerUserId)) return NotFound();
             }
         }
 
@@ -160,6 +228,22 @@ public sealed class MediaController : ControllerBase
         var bytes = await System.IO.File.ReadAllBytesAsync(fullPath, ct);
         return File(bytes, asset.ContentType, asset.FileName);
     }
+
+    private static bool IsPrivateCommerceScope(MediaAccessScope scope) =>
+        scope is MediaAccessScope.PrivateCustomRequest
+            or MediaAccessScope.PrivateAfterSales
+            or MediaAccessScope.PrivateShipmentProof
+            or MediaAccessScope.PrivateSupportChat;
+
+    private static string GetCanonicalExtension(string contentType) =>
+        contentType.ToLowerInvariant() switch
+        {
+            "image/jpeg" => ".jpg",
+            "image/png" => ".png",
+            "image/webp" => ".webp",
+            "application/pdf" => ".pdf",
+            _ => ".bin"
+        };
 
     private static bool MatchesAllowedMagicBytes(string contentType, byte[] data)
     {

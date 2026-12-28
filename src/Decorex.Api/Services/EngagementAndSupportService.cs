@@ -17,12 +17,18 @@ public sealed class EngagementAndSupportService
     private readonly AppDbContext _db;
     private readonly IAiProvider _ai;
     private readonly IHubContext<CommerceHub> _hub;
+    private readonly LoyaltyLeaderboardService _loyalty;
 
-    public EngagementAndSupportService(AppDbContext db, IAiProvider ai, IHubContext<CommerceHub> hub)
+    public EngagementAndSupportService(
+        AppDbContext db,
+        IAiProvider ai,
+        IHubContext<CommerceHub> hub,
+        LoyaltyLeaderboardService loyalty)
     {
         _db = db;
         _ai = ai;
         _hub = hub;
+        _loyalty = loyalty;
     }
 
     // --- Verified Product Reviews ---
@@ -40,7 +46,7 @@ public sealed class EngagementAndSupportService
         {
             var rawName = names.GetValueOrDefault(r.CustomerId, "Customer");
             var display = r.IsAnonymous ? MaskName(rawName) : rawName;
-            return new ProductReviewDto(r.Id, r.ProductId, r.OrderId, display, r.IsAnonymous, r.Rating, r.Comment, r.SellerReply, r.SellerRepliedAtUtc, r.CreatedAtUtc);
+            return new ProductReviewDto(r.Id, r.ProductId, r.OrderId, display, r.IsAnonymous, r.Rating, r.Comment, r.SellerReply, r.SellerRepliedAtUtc, r.CreatedAtUtc, r.IsMediaHidden ? Array.Empty<Guid>() : JsonSerializer.Deserialize<List<Guid>>(r.MediaIdsJson ?? "[]"), r.SupplementComment, r.IsMediaHidden ? Array.Empty<Guid>() : JsonSerializer.Deserialize<List<Guid>>(r.SupplementMediaIdsJson ?? "[]"));
         }).ToList();
 
         return PaginationHelper.Create(items, p, ps, total);
@@ -48,6 +54,8 @@ public sealed class EngagementAndSupportService
 
     public async Task<ProductReviewDto> CreateVerifiedReviewAsync(string customerId, CreateReviewRequest req, CancellationToken ct)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
         var order = await _db.Orders.Include(o => o.Items)
             .FirstOrDefaultAsync(o => o.Id == req.OrderId && o.CustomerId == customerId, ct)
             ?? throw new KeyNotFoundException("Order not found.");
@@ -78,12 +86,19 @@ public sealed class EngagementAndSupportService
             IsAnonymous = req.IsAnonymous,
             AllowPublicCustomPhoto = req.AllowPublicCustomPhoto
         };
+        var media = (req.MediaIds ?? new List<Guid>()).Distinct().ToList();
+        if (media.Count > 10) throw new DomainException("TOO_MANY_ATTACHMENTS", "At most ten review images.");
+        if (order.HasCustomItems && media.Count > 0 && !req.AllowPublicCustomPhoto)
+            throw new DomainException("CUSTOM_PHOTO_CONSENT_REQUIRED", "Publishing custom-product photos requires explicit consent.");
+        await PrivateMediaBinding.BindAsync(_db, media, customerId, review.Id, MediaAccessScope.PublicReview, true, ct);
+        review.MediaIdsJson = media.Count > 0 ? JsonSerializer.Serialize(media) : null;
         _db.ProductReviews.Add(review);
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
 
         var user = await _db.Users.FindAsync(new object[] { customerId }, ct);
         var display = review.IsAnonymous ? MaskName(user?.FullName ?? "Customer") : (user?.FullName ?? "Customer");
-        return new ProductReviewDto(review.Id, review.ProductId, review.OrderId, display, review.IsAnonymous, review.Rating, review.Comment, null, null, review.CreatedAtUtc);
+        return new ProductReviewDto(review.Id, review.ProductId, review.OrderId, display, review.IsAnonymous, review.Rating, review.Comment, null, null, review.CreatedAtUtc, media);
     }
 
     public async Task<ProductReviewDto> ReplyToReviewAsync(Guid reviewId, SellerReplyReviewRequest req, CancellationToken ct)
@@ -110,9 +125,20 @@ public sealed class EngagementAndSupportService
     {
         var now = DateTimeOffset.UtcNow;
         return await _db.Vouchers
-            .Where(v => v.IsActive && v.ExpiresAtUtc > now)
+            .Where(v => v.IsActive && !v.IsPrivate && v.ExpiresAtUtc > now)
             .OrderBy(v => v.MinOrderSubtotalVnd)
-            .Select(v => new VoucherDto(v.Id, v.Code, v.TitleVi, v.TitleEn, v.DiscountType, v.DiscountValue, v.MaxDiscountVnd, v.MinOrderSubtotalVnd, v.UsageLimit, v.UsedCount, v.RequiredTierCode, v.IsActive, v.ExpiresAtUtc))
+            .Select(v => new VoucherDto(v.Id, v.Code, v.TitleVi, v.TitleEn, v.DiscountType, v.DiscountValue, v.MaxDiscountVnd, v.MinOrderSubtotalVnd, v.UsageLimit, v.UsedCount, v.RequiredTierCode, v.IsActive, v.ExpiresAtUtc, v.Group, v.AllowCustomItems, v.PerCustomerLimit, v.IsPrivate, v.IncompatibleWithGroupsCsv))
+            .ToListAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<VoucherDto>> ListCustomerVoucherWalletAsync(string customerId, CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return await _db.Vouchers
+            .Where(v => v.IsActive && v.ExpiresAtUtc > now && (!v.IsPrivate || v.AssignedCustomerId == customerId))
+            .OrderByDescending(v => v.IsPrivate)
+            .ThenBy(v => v.MinOrderSubtotalVnd)
+            .Select(v => new VoucherDto(v.Id, v.Code, v.TitleVi, v.TitleEn, v.DiscountType, v.DiscountValue, v.MaxDiscountVnd, v.MinOrderSubtotalVnd, v.UsageLimit, v.UsedCount, v.RequiredTierCode, v.IsActive, v.ExpiresAtUtc, v.Group, v.AllowCustomItems, v.PerCustomerLimit, v.IsPrivate, v.IncompatibleWithGroupsCsv))
             .ToListAsync(ct);
     }
 
@@ -124,72 +150,95 @@ public sealed class EngagementAndSupportService
             throw new DomainException("DUPLICATE_VOUCHER", "Voucher code already exists.", StatusCodes.Status409Conflict);
         }
 
+        var assignedId = string.IsNullOrWhiteSpace(req.AssignedCustomerId) ? null : req.AssignedCustomerId.Trim();
+        if (req.IsPrivate != (assignedId is not null))
+            throw new DomainException("INVALID_VOUCHER_AUDIENCE", "A private account grant requires exactly one assigned customer.");
+        if (assignedId is not null && !await (from u in _db.Users join ur in _db.UserRoles on u.Id equals ur.UserId join r in _db.Roles on ur.RoleId equals r.Id
+            where u.Id == assignedId && u.IsActive && r.Name == AppRoles.Customer select u.Id).AnyAsync(ct))
+            throw new DomainException("INVALID_VOUCHER_RECIPIENT", "Private voucher recipient must be an active Customer.");
         var v = new Voucher
         {
             Code = code,
             TitleVi = req.TitleVi.Trim(),
             TitleEn = req.TitleEn.Trim(),
+            Group = req.Group,
             DiscountType = req.DiscountType,
             DiscountValue = req.DiscountValue,
             MaxDiscountVnd = req.MaxDiscountVnd,
             MinOrderSubtotalVnd = req.MinOrderSubtotalVnd,
             UsageLimit = req.UsageLimit,
+            PerCustomerLimit = req.PerCustomerLimit,
+            AllowCustomItems = req.AllowCustomItems,
+            IsPrivate = req.IsPrivate,
+            AssignedCustomerId = assignedId,
+            IncompatibleWithGroupsCsv = string.IsNullOrWhiteSpace(req.IncompatibleWithGroupsCsv) ? null : req.IncompatibleWithGroupsCsv.Trim(),
             RequiredTierCode = req.RequiredTierCode,
             StartsAtUtc = req.StartsAtUtc,
             ExpiresAtUtc = req.ExpiresAtUtc,
             IsActive = true
         };
         _db.Vouchers.Add(v);
+        if (assignedId is not null)
+            await CommerceNotifications.ToAccountAsync(_db, assignedId, AppRoles.Customer, "N34", $"{v.Id}:grant", "Voucher", v.Id.ToString(),
+                "/account/vouchers", "Bạn nhận được voucher riêng", "You received a private voucher", CommerceNotifications.EmailMode.Optional, ct);
         await _db.SaveChangesAsync(ct);
-        return new VoucherDto(v.Id, v.Code, v.TitleVi, v.TitleEn, v.DiscountType, v.DiscountValue, v.MaxDiscountVnd, v.MinOrderSubtotalVnd, v.UsageLimit, v.UsedCount, v.RequiredTierCode, v.IsActive, v.ExpiresAtUtc);
+        return new VoucherDto(v.Id, v.Code, v.TitleVi, v.TitleEn, v.DiscountType, v.DiscountValue, v.MaxDiscountVnd, v.MinOrderSubtotalVnd, v.UsageLimit, v.UsedCount, v.RequiredTierCode, v.IsActive, v.ExpiresAtUtc, v.Group, v.AllowCustomItems, v.PerCustomerLimit, v.IsPrivate, v.IncompatibleWithGroupsCsv);
     }
 
     public async Task<MembershipSummaryDto> GetCustomerMembershipAsync(string customerId, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
-        var ym = now.ToString("yyyy-MM");
-        var monthStart = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero);
-
-        var qualifying = await _db.Orders
-            .Where(o => o.CustomerId == customerId && o.CreatedAtUtc >= monthStart && o.Status != OrderStatus.Cancelled)
-            .SumAsync(o => (long?)(o.PaidAmountVnd - o.RefundedAmountVnd), ct) ?? 0;
+        var (_, curMonthKey) = LoyaltyLeaderboardService.GetVietnamPeriodKeys(now);
 
         var rules = await _db.MembershipTierRules.OrderBy(r => r.MinMonthlySpendVnd).ToListAsync(ct);
-        var current = rules.LastOrDefault(r => qualifying >= r.MinMonthlySpendVnd) ?? new MembershipTierRule { Code = "BRONZE", MinMonthlySpendVnd = 0 };
-        var next = rules.FirstOrDefault(r => r.MinMonthlySpendVnd > current.MinMonthlySpendVnd);
+
+        var (activeTierCode, tierAssessmentPending) = await LoyaltyLeaderboardService.ResolveFinalizedTierAsync(_db, customerId, now, ct);
+
+        // Projected current-month qualifying spend strictly from signed SpendLedgerEntries in current VN month, clamped at 0
+        var curRaw = await _db.SpendLedgerEntries
+            .Where(e => e.CustomerId == customerId && e.PeriodMonthKey == curMonthKey)
+            .SumAsync(e => (long?)e.SignedAmountVnd, ct) ?? 0;
+        var curClamped = Math.Max(0, curRaw);
+
+        var projectedRule = rules.LastOrDefault(r => curClamped >= r.MinMonthlySpendVnd)
+            ?? new MembershipTierRule { Code = "BRONZE", MinMonthlySpendVnd = 0 };
+        var next = rules.FirstOrDefault(r => r.MinMonthlySpendVnd > projectedRule.MinMonthlySpendVnd);
 
         return new MembershipSummaryDto(
-            customerId, ym, qualifying, current.Code,
-            next?.Code ?? current.Code,
-            next is null ? 0 : Math.Max(0, next.MinMonthlySpendVnd - qualifying));
+            customerId,
+            curMonthKey,
+            curClamped,
+            activeTierCode,
+            next?.Code ?? projectedRule.Code,
+            next is null ? 0 : Math.Max(0, next.MinMonthlySpendVnd - curClamped), tierAssessmentPending);
     }
 
     public async Task<IReadOnlyList<LeaderboardEntryDto>> GetLeaderboardAsync(CancellationToken ct)
     {
-        var monthStart = new DateTimeOffset(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1, 0, 0, 0, TimeSpan.Zero);
-        var totals = await _db.Orders
-            .Where(o => o.CreatedAtUtc >= monthStart && o.Status != OrderStatus.Cancelled && o.PaidAmountVnd > 0)
-            .GroupBy(o => o.CustomerId)
-            .Select(g => new { CustomerId = g.Key, Spend = g.Sum(x => x.PaidAmountVnd - x.RefundedAmountVnd) })
-            .OrderByDescending(x => x.Spend)
-            .Take(10)
-            .ToListAsync(ct);
-
-        var ids = totals.Select(t => t.CustomerId).ToList();
-        var users = await _db.Users.Where(u => ids.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
-        var rules = await _db.MembershipTierRules.OrderBy(r => r.MinMonthlySpendVnd).ToListAsync(ct);
-
-        return totals.Select((t, idx) =>
-        {
-            var tier = rules.LastOrDefault(r => t.Spend >= r.MinMonthlySpendVnd)?.Code ?? "BRONZE";
-            return new LeaderboardEntryDto(idx + 1, MaskName(users.GetValueOrDefault(t.CustomerId, "Customer")), t.Spend, tier);
-        }).ToList();
+        // A-P0-8: Strictly unified with canonical LoyaltyLeaderboardService (VN SpendLedger + tie-break + consent)
+        var canonical = await _loyalty.GetPublicLeaderboardAsync(LeaderboardPeriodType.Monthly, periodKey: null, topN: 10, ct);
+        return canonical
+            .Select(e => new LeaderboardEntryDto(
+                e.RankPosition,
+                e.IsOptedOut ? "Hidden (Opted Out)" : (e.DisplayName ?? string.Empty),
+                e.ClampedSpendVnd ?? 0,
+                e.TierCode ?? string.Empty))
+            .ToList();
     }
 
     // --- Notifications ---
+    private IQueryable<Notification> AuthorizedNotifications(string userId)
+    {
+        var roles = from assignment in _db.UserRoles
+            join role in _db.Roles on assignment.RoleId equals role.Id
+            where assignment.UserId == userId select role.Name;
+        return _db.Notifications.Where(n => n.RecipientUserId == userId && n.IsWebVisible &&
+            (n.RequiredRole == null || roles.Contains(n.RequiredRole)) &&
+            _db.Users.Any(u => u.Id == userId && u.IsActive));
+    }
+
     public async Task<IReadOnlyList<NotificationDto>> ListNotificationsAsync(string userId, CancellationToken ct) =>
-        await _db.Notifications
-            .Where(n => n.RecipientUserId == userId)
+        await AuthorizedNotifications(userId)
             .OrderByDescending(n => n.CreatedAtUtc)
             .Take(50)
             .Select(n => new NotificationDto(n.Id, n.Category, n.TitleVi, n.TitleEn, n.BodyVi, n.BodyEn, n.ActionUrl, n.IsRead, n.CreatedAtUtc))
@@ -197,54 +246,124 @@ public sealed class EngagementAndSupportService
 
     public async Task MarkNotificationReadAsync(string userId, Guid notificationId, CancellationToken ct)
     {
-        var n = await _db.Notifications.FirstOrDefaultAsync(x => x.Id == notificationId && x.RecipientUserId == userId, ct)
+        var n = await AuthorizedNotifications(userId).FirstOrDefaultAsync(x => x.Id == notificationId, ct)
             ?? throw new KeyNotFoundException("Notification not found.");
         n.IsRead = true;
         await _db.SaveChangesAsync(ct);
     }
 
+    public async Task MarkAllNotificationsReadAsync(string userId, CancellationToken ct)
+    {
+        await AuthorizedNotifications(userId)
+            .Where(x => !x.IsRead)
+            .ExecuteUpdateAsync(s => s.SetProperty(n => n.IsRead, true), ct);
+    }
+
     // --- CMS & Policies (AuthorityScope enforced per ADR-08 / A07) ---
     public async Task<IReadOnlyList<CmsBlockDto>> ListCmsBlocksAsync(bool includeDrafts, CancellationToken ct)
     {
-        var q = _db.CmsBlocks.AsQueryable();
-        if (!includeDrafts) q = q.Where(b => b.IsPublished);
-        return await q.OrderBy(b => b.Key)
-            .Select(b => new CmsBlockDto(b.Key, b.TitleVi, b.TitleEn, b.BodyVi, b.BodyEn, b.IsPublished, b.UpdatedAtUtc))
-            .ToListAsync(ct);
+        var rows = await (from block in _db.CmsBlocks
+            where includeDrafts || block.IsPublished
+            join version in _db.CmsBlockVersions on new { Id = block.Id, Number = includeDrafts ? block.CurrentVersionNumber : block.PublishedVersionNumber }
+                equals new { Id = version.CmsBlockId, Number = version.VersionNumber } into versions
+            from version in versions.DefaultIfEmpty()
+            orderby block.Key
+            select new { block, version }).ToListAsync(ct);
+        return rows.Select(row => row.version is not null
+            ? new CmsBlockDto(row.block.Key, row.version.TitleVi, row.version.TitleEn, row.version.BodyVi, row.version.BodyEn, row.version.IsPublished,
+                row.version.CreatedAtUtc, row.version.VersionNumber, row.block.PublishedVersionNumber, row.version.EffectiveAtUtc)
+            : new CmsBlockDto(row.block.Key, row.block.TitleVi, row.block.TitleEn, row.block.BodyVi, row.block.BodyEn,
+                row.block.IsPublished, row.block.UpdatedAtUtc)).ToList();
     }
 
     public async Task<CmsBlockDto> UpsertCmsBlockAsync(string sellerId, UpsertCmsBlockRequest req, CancellationToken ct)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        var now = DateTimeOffset.UtcNow;
+        if ((req.UnpublishNow && (req.IsPublished || req.EffectiveAtUtc.HasValue)) || (req.EffectiveAtUtc.HasValue && (req.IsPublished || req.EffectiveAtUtc <= now)))
+            throw new DomainException("INVALID_CMS_SCHEDULE", "A scheduled version must be in the future and not already published.");
         var block = await _db.CmsBlocks.FirstOrDefaultAsync(b => b.Key == req.Key.Trim(), ct);
-        if (block is null)
+        if (block is null) { block = new CmsBlock { Key = req.Key.Trim(), IsPublished = false }; _db.CmsBlocks.Add(block); }
+        else if (block.CurrentVersionNumber == 0)
         {
-            block = new CmsBlock { Key = req.Key.Trim() };
-            _db.CmsBlocks.Add(block);
+            block.CurrentVersionNumber = 1; block.PublishedVersionNumber = block.IsPublished ? 1 : 0;
+            _db.CmsBlockVersions.Add(new CmsBlockVersion { CmsBlockId = block.Id, VersionNumber = 1, TitleVi = block.TitleVi,
+                TitleEn = block.TitleEn, BodyVi = block.BodyVi, BodyEn = block.BodyEn, IsPublished = block.IsPublished,
+                EffectiveAtUtc = block.IsPublished ? block.UpdatedAtUtc : null, CreatedAtUtc = block.UpdatedAtUtc, EditedByUserId = block.UpdatedByUserId ?? "system:legacy" });
         }
-        block.TitleVi = req.TitleVi.Trim();
-        block.TitleEn = req.TitleEn.Trim();
-        block.BodyVi = req.BodyVi.Trim();
-        block.BodyEn = req.BodyEn.Trim();
-        block.IsPublished = req.IsPublished;
-        block.UpdatedAtUtc = DateTimeOffset.UtcNow;
-        block.UpdatedByUserId = sellerId;
+        var next = ++block.CurrentVersionNumber;
+        var version = new CmsBlockVersion { CmsBlockId = block.Id, VersionNumber = next, TitleVi = req.TitleVi.Trim(), TitleEn = req.TitleEn.Trim(),
+            BodyVi = req.BodyVi.Trim(), BodyEn = req.BodyEn.Trim(), EffectiveAtUtc = req.IsPublished || req.UnpublishNow ? now : req.EffectiveAtUtc, EditedByUserId = sellerId };
+        _db.CmsBlockVersions.Add(version);
+        if (req.IsPublished) ApplyCmsVersion(block, version, now);
+        else if (req.UnpublishNow) { block.IsPublished = false; block.PublishedVersionNumber = next; block.UpdatedAtUtc = now; block.UpdatedByUserId = sellerId; }
         await _db.SaveChangesAsync(ct);
-        return new CmsBlockDto(block.Key, block.TitleVi, block.TitleEn, block.BodyVi, block.BodyEn, block.IsPublished, block.UpdatedAtUtc);
+        await tx.CommitAsync(ct);
+        return new CmsBlockDto(block.Key, version.TitleVi, version.TitleEn, version.BodyVi, version.BodyEn, version.IsPublished,
+            version.CreatedAtUtc, next, block.PublishedVersionNumber, version.EffectiveAtUtc);
     }
 
-    public async Task<IReadOnlyList<PolicyDocumentDto>> ListPoliciesAsync(CancellationToken ct)
+    internal static void ApplyCmsVersion(CmsBlock block, CmsBlockVersion version, DateTimeOffset now)
+    {
+        if (version.VersionNumber <= block.PublishedVersionNumber || version.EffectiveAtUtc > now) return;
+        version.IsPublished = true; version.EffectiveAtUtc ??= now;
+        block.TitleVi = version.TitleVi; block.TitleEn = version.TitleEn; block.BodyVi = version.BodyVi; block.BodyEn = version.BodyEn;
+        block.IsPublished = true; block.PublishedVersionNumber = version.VersionNumber; block.UpdatedAtUtc = now; block.UpdatedByUserId = version.EditedByUserId;
+    }
+
+    public async Task<IReadOnlyList<PolicyDocumentDto>> ListPoliciesAsync(bool includeDrafts, CancellationToken ct)
     {
         var docs = await _db.PolicyDocuments.Include(d => d.Versions).OrderBy(d => d.Slug).ToListAsync(ct);
-        return docs.Select(d =>
+        var result = new List<PolicyDocumentDto>();
+        foreach (var d in docs)
         {
-            var latest = d.Versions.OrderByDescending(v => v.VersionNumber).First();
-            return new PolicyDocumentDto(d.Id, d.Slug, d.AuthorityScope, d.CurrentVersionNumber,
-                latest.TitleVi, latest.TitleEn, latest.ContentVi, latest.ContentEn, latest.IsPublished, latest.CreatedAtUtc);
-        }).ToList();
+            PolicyVersion? selected = includeDrafts
+                ? d.Versions.OrderByDescending(v => v.VersionNumber).FirstOrDefault()
+                : d.Versions.Where(v => v.IsPublished && v.VersionNumber == d.PublishedVersionNumber).FirstOrDefault();
+
+            if (selected is null) continue;
+
+            result.Add(new PolicyDocumentDto(
+                d.Id, d.Slug, d.AuthorityScope,
+                includeDrafts ? d.CurrentVersionNumber : selected.VersionNumber,
+                selected.TitleVi, selected.TitleEn, selected.ContentVi, selected.ContentEn,
+                selected.IsPublished, selected.CreatedAtUtc,
+                d.PublishedVersionNumber, d.RequiredForRegistration, selected.ContentHashSha256, selected.EffectiveAtUtc, selected.RequiresReacceptance));
+        }
+        return result;
+    }
+
+    public async Task<IReadOnlyList<RegistrationPolicyItemDto>> GetRegistrationPoliciesAsync(CancellationToken ct)
+    {
+        var docs = await _db.PolicyDocuments
+            .Include(d => d.Versions)
+            .Where(d => d.RequiredForRegistration && d.PublishedVersionNumber > 0)
+            .OrderBy(d => d.Slug)
+            .ToListAsync(ct);
+
+        var items = new List<RegistrationPolicyItemDto>();
+        foreach (var doc in docs)
+        {
+            var ver = doc.Versions.FirstOrDefault(v => v.VersionNumber == doc.PublishedVersionNumber && v.IsPublished);
+            if (ver is null) continue;
+            var hash = string.IsNullOrWhiteSpace(ver.ContentHashSha256)
+                ? CoreBootstrapSeeder.ComputePolicyHash(ver.TitleVi, ver.TitleEn, ver.ContentVi, ver.ContentEn)
+                : ver.ContentHashSha256;
+            items.Add(new RegistrationPolicyItemDto(
+                doc.Id, ver.Id, doc.Slug, ver.VersionNumber, hash,
+                ver.TitleVi, ver.TitleEn, ver.ContentVi, ver.ContentEn));
+        }
+        return items;
     }
 
     public async Task<PolicyDocumentDto> UpdatePolicyAsync(string slug, string actorId, string actorRole, UpdatePolicyRequest req, CancellationToken ct)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        var now = DateTimeOffset.UtcNow;
+        if (req.EffectiveAtUtc.HasValue && (req.PublishNow || req.EffectiveAtUtc.Value <= now))
+            throw new DomainException("INVALID_POLICY_SCHEDULE", "Scheduled effective time must be in the future and cannot be combined with PublishNow.");
         var doc = await _db.PolicyDocuments.Include(d => d.Versions).FirstOrDefaultAsync(d => d.Slug == slug, ct)
             ?? throw new KeyNotFoundException("Policy document not found.");
 
@@ -258,20 +377,31 @@ public sealed class EngagementAndSupportService
         }
 
         var nextVer = doc.CurrentVersionNumber + 1;
+        var titleVi = req.TitleVi.Trim();
+        var titleEn = req.TitleEn.Trim();
+        var contentVi = req.ContentVi.Trim();
+        var contentEn = req.ContentEn.Trim();
+        var hash = CoreBootstrapSeeder.ComputePolicyHash(titleVi, titleEn, contentVi, contentEn);
+
         var ver = new PolicyVersion
         {
             PolicyDocumentId = doc.Id,
             VersionNumber = nextVer,
-            TitleVi = req.TitleVi.Trim(),
-            TitleEn = req.TitleEn.Trim(),
-            ContentVi = req.ContentVi.Trim(),
-            ContentEn = req.ContentEn.Trim(),
-            IsPublished = req.PublishNow,
+            TitleVi = titleVi,
+            TitleEn = titleEn,
+            ContentVi = contentVi,
+            ContentEn = contentEn,
+            ContentHashSha256 = hash,
+            IsPublished = false,
+            EffectiveAtUtc = req.PublishNow ? now : req.EffectiveAtUtc,
+            RequiresReacceptance = req.RequiresReacceptance || (doc.AuthorityScope == PolicyAuthorityScope.OwnerLegal &&
+                doc.Versions.Any(v => v.VersionNumber == doc.PublishedVersionNumber && v.ContentHashSha256 != hash)),
             EditedByUserId = actorId,
             EditedByRole = actorRole
         };
         _db.PolicyVersions.Add(ver);
         doc.CurrentVersionNumber = nextVer;
+        if (req.PublishNow) await PolicyPublication.ActivateAsync(_db, doc, ver, now, ct);
 
         _db.AuditEvents.Add(new AuditEvent
         {
@@ -279,13 +409,31 @@ public sealed class EngagementAndSupportService
             ActorRole = actorRole,
             EntityType = "PolicyDocument",
             EntityId = doc.Slug,
-            Action = "UpdatePolicyVersion",
-            DetailsJson = JsonSerializer.Serialize(new { nextVer, doc.AuthorityScope })
+            Action = req.PublishNow ? "PublishPolicyVersion" : "SavePolicyDraftVersion",
+            DetailsJson = JsonSerializer.Serialize(new { nextVer, doc.PublishedVersionNumber, req.PublishNow, doc.AuthorityScope })
         });
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
 
         return new PolicyDocumentDto(doc.Id, doc.Slug, doc.AuthorityScope, doc.CurrentVersionNumber,
-            ver.TitleVi, ver.TitleEn, ver.ContentVi, ver.ContentEn, ver.IsPublished, ver.CreatedAtUtc);
+            ver.TitleVi, ver.TitleEn, ver.ContentVi, ver.ContentEn, ver.IsPublished, ver.CreatedAtUtc,
+            doc.PublishedVersionNumber, doc.RequiredForRegistration, ver.ContentHashSha256, ver.EffectiveAtUtc, ver.RequiresReacceptance);
+    }
+
+    public async Task AcceptPolicyVersionAsync(string slug, string userId, AcceptPolicyVersionRequest req, CancellationToken ct)
+    {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        var doc = await _db.PolicyDocuments.Include(x => x.Versions).SingleOrDefaultAsync(x => x.Slug == slug, ct)
+            ?? throw new KeyNotFoundException("Policy not found.");
+        var ver = doc.Versions.SingleOrDefault(v => v.IsPublished && v.VersionNumber == doc.PublishedVersionNumber);
+        if (ver is null || req.VersionNumber != ver.VersionNumber || !string.Equals(req.ContentHashSha256, ver.ContentHashSha256, StringComparison.OrdinalIgnoreCase))
+            throw new DomainException("POLICY_VERSION_CHANGED", "Review the current effective policy and its content before acceptance.", StatusCodes.Status409Conflict);
+        if (!await _db.PolicyAcceptanceRecords.AnyAsync(x => x.UserId == userId && x.PolicyVersionId == ver.Id, ct))
+            _db.PolicyAcceptanceRecords.Add(new PolicyAcceptanceRecord { UserId = userId, PolicyDocumentId = doc.Id, PolicyVersionId = ver.Id,
+                PolicySlug = doc.Slug, VersionNumber = ver.VersionNumber, ContentHashSha256 = ver.ContentHashSha256, Language = req.Language, Context = "Reacceptance" });
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
     }
 
     // --- Analytics & Audit ---
@@ -293,7 +441,8 @@ public sealed class EngagementAndSupportService
     {
         var orders = await _db.Orders.ToListAsync(ct);
         var shipments = await _db.Shipments.ToListAsync(ct);
-        var lowStock = await _db.ProductVariants.CountAsync(v => v.IsActive && (v.OnHandQty - v.ReservedQty) <= v.LowStockThreshold, ct);
+        var lowStock = await _db.ProductVariants.CountAsync(
+            v => v.IsActive && (v.OnHandQty - v.ReservedQty - v.CommittedQty) <= v.LowStockThreshold, ct);
         var activeCustom = await _db.CustomDesignRequests.CountAsync(r => r.Status != CustomRequestStatus.Cancelled && r.Status != CustomRequestStatus.ConvertedToOrder, ct);
 
         return new AnalyticsSummaryDto(
@@ -323,7 +472,7 @@ public sealed class EngagementAndSupportService
     public async Task<AiSupportQueryResponse> AskAiSupportAsync(AiSupportQueryRequest req, CancellationToken ct)
     {
         var settings = await _db.StoreSettings.FirstOrDefaultAsync(ct);
-        if (settings is null || !settings.FreeAiAssistantEnabled)
+        if (settings is null || !settings.FreeAiAssistantEnabled || settings.AiProviderMode is "Disabled" or "SandboxPendingCredentials")
         {
             return new AiSupportQueryResponse(
                 Enabled: false,

@@ -25,12 +25,19 @@ public sealed record CartDto(
     long SubtotalVnd,
     bool ContainsMixedAvailability);
 
+public sealed record BuyNowItemInput(
+    [Required] Guid VariantId,
+    [Range(1, 100)] int Quantity);
+
 public sealed record CheckoutPreviewRequest(
     [Required] Guid AddressId,
     DeliveryMode DeliveryMode = DeliveryMode.Combined,
     string? VoucherCode = null,
     bool PreferCodForRemainingBalance = false,
-    Guid? AcceptedCustomRequestId = null);
+    Guid? AcceptedCustomRequestId = null,
+    List<Guid>? SelectedCartItemIds = null,
+    BuyNowItemInput? BuyNowItem = null,
+    List<string>? VoucherCodes = null, Guid? AcceptedLargeQuantityRequestId = null, int? ExpectedLargeQuantityProposalVersion = null);
 
 public sealed record CheckoutPreviewResponse(
     long SubtotalVnd,
@@ -42,14 +49,26 @@ public sealed record CheckoutPreviewResponse(
     bool HasEstimatedCustomShipping,
     string ShippingProviderName,
     bool IsShippingSimulated,
-    DateTimeOffset ShippingQuoteExpiresAtUtc);
+    DateTimeOffset ShippingQuoteExpiresAtUtc,
+    long ShippingVoucherDiscountVnd = 0,
+    IReadOnlyList<string>? AppliedVoucherCodes = null);
+
+public sealed record SuggestedVoucherComboDto(
+    IReadOnlyList<string> SuggestedVoucherCodes,
+    long ProductDiscountVnd,
+    long ShippingDiscountVnd,
+    long TotalSavingsVnd);
 
 public sealed record PlaceOrderRequest(
     [Required] Guid AddressId,
     DeliveryMode DeliveryMode = DeliveryMode.Combined,
     string? VoucherCode = null,
     bool PreferCodForRemainingBalance = false,
-    Guid? AcceptedCustomRequestId = null);
+    Guid? AcceptedCustomRequestId = null,
+    List<Guid>? SelectedCartItemIds = null,
+    BuyNowItemInput? BuyNowItem = null,
+    List<string>? VoucherCodes = null,
+    [MaxLength(100)] string? IdempotencyKey = null, Guid? AcceptedLargeQuantityRequestId = null, int? ExpectedLargeQuantityProposalVersion = null);
 
 public sealed record OrderItemDto(
     Guid Id,
@@ -75,6 +94,8 @@ public sealed record PaymentObligationDto(
     string PaymentReference,
     string? QrCodePayload,
     DateTimeOffset? ExpiresAtUtc);
+
+public sealed record ReportShipmentExceptionRequest(ShipmentStatus Status, [Required, MaxLength(120)] string EvidenceReference, [Required, MaxLength(500)] string Reason);
 
 public sealed record ShipmentDto(
     Guid Id,
@@ -114,7 +135,7 @@ public sealed record OrderDetailDto(
     DateTimeOffset CreatedAtUtc,
     IReadOnlyList<OrderItemDto> Items,
     IReadOnlyList<PaymentObligationDto> Obligations,
-    IReadOnlyList<ShipmentDto> Shipments);
+    IReadOnlyList<ShipmentDto> Shipments, Guid? LargeQuantityRequestId = null, int? LargeQuantityProposalVersion = null, int? AgreedBulkLeadTimeDays = null);
 
 // --- Payments, SePay Webhook & Q04 Shipping Adjustment ---
 public sealed record SePayWebhookPayload(
@@ -123,7 +144,8 @@ public sealed record SePayWebhookPayload(
     [Range(1, 500_000_000)] long TransferAmount,
     [Required] string Content,
     string? Gateway,
-    string? AccountNumber);
+    string? AccountNumber,
+    string? TransactionDate = null);
 
 public sealed record WebhookProcessingResult(
     bool Accepted,
@@ -155,7 +177,7 @@ public sealed record RecordCodRemittanceRequest(
 public sealed record OpenAfterSalesCaseRequest(
     [Required] Guid OrderId,
     AfterSalesType Type,
-    [Required, MaxLength(1000)] string Reason);
+    [Required, MaxLength(1000)] string Reason, Guid? OrderItemId = null, [Range(1, 10000)] int? AffectedQty = null);
 
 public sealed record ResolveAfterSalesCaseRequest(
     AfterSalesStatus NewStatus,
@@ -180,7 +202,7 @@ public sealed record AfterSalesCaseDto(
     bool InspectionPassed,
     bool StockRestored,
     string? ResolutionNotes,
-    DateTimeOffset CreatedAtUtc);
+    DateTimeOffset CreatedAtUtc, Guid? OrderItemId = null, int AffectedQty = 0);
 
 public sealed record RefundRecordDto(
     Guid Id,
@@ -192,7 +214,10 @@ public sealed record RefundRecordDto(
     string ExecutionMode,
     string? ExternalReference,
     DateTimeOffset CreatedAtUtc,
-    DateTimeOffset? ExecutedAtUtc);
+    DateTimeOffset? ExecutedAtUtc, int ExecutionAttempt = 1, string? LastFailureReason = null);
+
+public sealed record ReportRefundExecutionFailureRequest(bool OutcomeUnknown, [Required, MaxLength(500), MinLength(1)] string EvidenceReason);
+public sealed record ResolveUnknownRefundRequest(bool VerifiedNotExecuted, [Required, MaxLength(500), MinLength(1)] string EvidenceReason);
 
 // --- Reviews ---
 public sealed record CreateReviewRequest(
@@ -201,7 +226,7 @@ public sealed record CreateReviewRequest(
     [Range(1, 5)] int Rating,
     [Required, MaxLength(1500)] string Comment,
     bool IsAnonymous,
-    bool AllowPublicCustomPhoto);
+    bool AllowPublicCustomPhoto, List<Guid>? MediaIds = null);
 
 public sealed record SellerReplyReviewRequest([Required, MaxLength(1000)] string Reply);
 public sealed record ReportReviewRequest([Required, MaxLength(500)] string Reason);
@@ -216,7 +241,7 @@ public sealed record ProductReviewDto(
     string Comment,
     string? SellerReply,
     DateTimeOffset? SellerRepliedAtUtc,
-    DateTimeOffset CreatedAtUtc);
+    DateTimeOffset CreatedAtUtc, IReadOnlyList<Guid>? MediaIds = null, string? SupplementComment = null, IReadOnlyList<Guid>? SupplementMediaIds = null);
 
 // --- Membership, Vouchers & Leaderboards ---
 public sealed record CreateVoucherRequest(
@@ -230,7 +255,13 @@ public sealed record CreateVoucherRequest(
     [Range(1, 100_000)] int UsageLimit,
     string? RequiredTierCode,
     DateTimeOffset StartsAtUtc,
-    DateTimeOffset ExpiresAtUtc);
+    DateTimeOffset ExpiresAtUtc,
+    VoucherGroup Group = VoucherGroup.ProductPromotion,
+    bool AllowCustomItems = false,
+    [Range(1, 1000)] int PerCustomerLimit = 1,
+    bool IsPrivate = false,
+    string? AssignedCustomerId = null,
+    string? IncompatibleWithGroupsCsv = null);
 
 public sealed record VoucherDto(
     Guid Id,
@@ -245,7 +276,12 @@ public sealed record VoucherDto(
     int UsedCount,
     string? RequiredTierCode,
     bool IsActive,
-    DateTimeOffset ExpiresAtUtc);
+    DateTimeOffset ExpiresAtUtc,
+    VoucherGroup Group = VoucherGroup.ProductPromotion,
+    bool AllowCustomItems = false,
+    int PerCustomerLimit = 1,
+    bool IsPrivate = false,
+    string? IncompatibleWithGroupsCsv = null);
 
 public sealed record MembershipSummaryDto(
     string CustomerId,
@@ -253,7 +289,8 @@ public sealed record MembershipSummaryDto(
     long QualifyingNetSpendVnd,
     string CurrentTierCode,
     string NextTierCode,
-    long SpendNeededForNextTierVnd);
+    long SpendNeededForNextTierVnd,
+    bool TierAssessmentPending = false);
 
 public sealed record LeaderboardEntryDto(
     int Rank,

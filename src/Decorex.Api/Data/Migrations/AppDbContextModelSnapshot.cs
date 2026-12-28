@@ -22,11 +22,100 @@ namespace Decorex.Api.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.AddressAmendmentRequest", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AffectedShipmentIdsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool?>("CustomerAccepted")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("CustomerRespondedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("CustomerResponseDeadlineUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DecreaseRefundId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("DeltaObligationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("NewProvinceCode")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("NewRecipientName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("NewRecipientPhone")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("NewStreetLine")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("NewWardCode")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("OrderId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PreviousAddressSnapshotJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("RequestedByCustomerId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("ReviewedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SellerNotes")
+                        .HasColumnType("text");
+
+                    b.Property<long>("ShippingFeeDeltaVnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("TargetShipmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("VersionNumber")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OrderId", "VersionNumber")
+                        .IsUnique();
+
+                    b.ToTable("AddressAmendmentRequests");
+                });
+
             modelBuilder.Entity("Decorex.Api.Domain.Entities.AfterSalesCase", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<int>("AffectedQty")
+                        .HasColumnType("integer");
 
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -34,8 +123,26 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<bool?>("CustomerAcceptedDelay")
                         .HasColumnType("boolean");
 
+                    b.Property<bool?>("CustomerAcceptedExchangeQuote")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid?>("DeltaObligationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ExchangeQuoteHistoryJson")
+                        .HasColumnType("text");
+
+                    b.Property<int>("ExchangeQuoteVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("FeeResponsibility")
+                        .HasColumnType("integer");
+
                     b.Property<bool>("InspectionPassed")
                         .HasColumnType("boolean");
+
+                    b.Property<long>("OldItemCreditVnd")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("OpenedByUserId")
                         .IsRequired()
@@ -44,6 +151,12 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<Guid>("OrderId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("OrderItemId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("PriceDeltaVnd")
+                        .HasColumnType("bigint");
+
                     b.Property<DateOnly?>("ProposedNewDeadline")
                         .HasColumnType("date");
 
@@ -51,8 +164,23 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("ReplacementDispatchedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("ReplacementUnitPriceVnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("ReplacementVariantId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("ResolutionNotes")
                         .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("ReturnReceivedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("SellerDiscountVnd")
+                        .HasColumnType("bigint");
 
                     b.Property<int>("Status")
                         .HasColumnType("integer");
@@ -79,6 +207,15 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<int>("AccessFailedCount")
                         .HasColumnType("integer");
 
+                    b.Property<Guid?>("AvatarMediaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("CanManageProviderIntegrations")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("ClosedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("ConcurrencyStamp")
                         .IsConcurrencyToken()
                         .HasColumnType("text");
@@ -100,11 +237,32 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("LeaderboardDisplayName")
+                        .HasColumnType("text");
+
+                    b.Property<bool>("LeaderboardPublicConsent")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("LockoutEnabled")
                         .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset?>("LockoutEnd")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("MarketingOptIn")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("MfaEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("MfaPendingSecretProtected")
+                        .HasColumnType("text");
+
+                    b.Property<string>("MfaRecoveryCodeHashesJson")
+                        .HasColumnType("text");
+
+                    b.Property<string>("MfaSecretProtected")
+                        .HasColumnType("text");
 
                     b.Property<string>("NormalizedEmail")
                         .HasMaxLength(256)
@@ -132,6 +290,9 @@ namespace Decorex.Api.Data.Migrations
 
                     b.Property<string>("SecurityStamp")
                         .HasColumnType("text");
+
+                    b.Property<bool>("TransactionalEmailOptIn")
+                        .HasColumnType("boolean");
 
                     b.Property<bool>("TwoFactorEnabled")
                         .HasColumnType("boolean");
@@ -279,12 +440,18 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<int>("CurrentVersionNumber")
+                        .HasColumnType("integer");
+
                     b.Property<bool>("IsPublished")
                         .HasColumnType("boolean");
 
                     b.Property<string>("Key")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<int>("PublishedVersionNumber")
+                        .HasColumnType("integer");
 
                     b.Property<string>("TitleEn")
                         .IsRequired()
@@ -308,6 +475,55 @@ namespace Decorex.Api.Data.Migrations
                     b.ToTable("CmsBlocks");
                 });
 
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.CmsBlockVersion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("BodyEn")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("BodyVi")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("CmsBlockId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("EditedByUserId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("EffectiveAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsPublished")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("TitleEn")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("TitleVi")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("VersionNumber")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CmsBlockId", "VersionNumber")
+                        .IsUnique();
+
+                    b.ToTable("CmsBlockVersions");
+                });
+
             modelBuilder.Entity("Decorex.Api.Domain.Entities.CodCollection", b =>
                 {
                     b.Property<Guid>("Id")
@@ -328,6 +544,9 @@ namespace Decorex.Api.Data.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ShipmentId")
+                        .IsUnique();
 
                     b.ToTable("CodCollections");
                 });
@@ -352,6 +571,9 @@ namespace Decorex.Api.Data.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ShipmentId")
+                        .IsUnique();
 
                     b.ToTable("CodRemittances");
                 });
@@ -388,6 +610,58 @@ namespace Decorex.Api.Data.Migrations
                     b.ToTable("CommercializationConsents");
                 });
 
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.CustomChangeProposal", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CustomRequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CustomerNotes")
+                        .HasColumnType("text");
+
+                    b.Property<long>("DepositDeltaVnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<int?>("NewLeadTimeDays")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly?>("NewTargetDeadline")
+                        .HasColumnType("date");
+
+                    b.Property<long>("PriceDeltaVnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ProposedBySellerId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("RespondedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Summary")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("VersionNumber")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CustomRequestId", "VersionNumber")
+                        .IsUnique();
+
+                    b.ToTable("CustomChangeProposals");
+                });
+
             modelBuilder.Entity("Decorex.Api.Domain.Entities.CustomDesignMessage", b =>
                 {
                     b.Property<Guid>("Id")
@@ -397,12 +671,15 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<Guid?>("AttachmentMediaId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("AttachmentMediaIdsJson")
+                        .HasColumnType("text");
+
                     b.Property<string>("Body")
                         .IsRequired()
                         .HasColumnType("text");
 
-                    b.Property<Guid?>("CustomDesignRequestId")
-                        .HasColumnType("uuid");
+                    b.Property<string>("ClientMessageId")
+                        .HasColumnType("text");
 
                     b.Property<Guid>("CustomRequestId")
                         .HasColumnType("uuid");
@@ -420,7 +697,9 @@ namespace Decorex.Api.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("CustomDesignRequestId");
+                    b.HasIndex("CustomRequestId", "ClientMessageId")
+                        .IsUnique()
+                        .HasFilter("\"ClientMessageId\" IS NOT NULL");
 
                     b.ToTable("CustomDesignMessages");
                 });
@@ -435,9 +714,6 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
-                    b.Property<Guid?>("CommercializationConsentId")
-                        .HasColumnType("uuid");
-
                     b.Property<Guid?>("ConvertedOrderId")
                         .HasColumnType("uuid");
 
@@ -448,14 +724,35 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("CustomerLastReadAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateOnly?>("DesiredDate")
                         .HasColumnType("date");
 
                     b.Property<DateTimeOffset?>("LastReminderSentAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("PausedForAmendment")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("ProductionStartedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Quantity")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ReferenceMediaIdsJson")
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("ReferenceProductId")
+                        .HasColumnType("uuid");
+
                     b.Property<int>("ReminderCount")
                         .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("SellerLastReadAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<int>("Status")
                         .HasColumnType("integer");
@@ -472,8 +769,6 @@ namespace Decorex.Api.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("CommercializationConsentId");
-
                     b.ToTable("CustomDesignRequests");
                 });
 
@@ -486,11 +781,14 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<DateTimeOffset?>("ApprovedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                    b.Property<string>("ChangeRequestReason")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("ChangesRequestedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<Guid?>("CustomDesignRequestId")
-                        .HasColumnType("uuid");
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("CustomRequestId")
                         .HasColumnType("uuid");
@@ -501,6 +799,9 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<Guid?>("PreviewMediaId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("PreviewMediaIdsJson")
+                        .HasColumnType("text");
+
                     b.Property<string>("Summary")
                         .IsRequired()
                         .HasColumnType("text");
@@ -510,7 +811,8 @@ namespace Decorex.Api.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("CustomDesignRequestId");
+                    b.HasIndex("CustomRequestId", "VersionNumber")
+                        .IsUnique();
 
                     b.ToTable("CustomDesignRevisions");
                 });
@@ -524,11 +826,17 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<DateTimeOffset?>("AcceptedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                    b.Property<Guid?>("ApprovedDesignRevisionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ChangeRequestReason")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("ChangesRequestedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<Guid?>("CustomDesignRequestId")
-                        .HasColumnType("uuid");
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("CustomRequestId")
                         .HasColumnType("uuid");
@@ -556,7 +864,8 @@ namespace Decorex.Api.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("CustomDesignRequestId");
+                    b.HasIndex("CustomRequestId", "VersionNumber")
+                        .IsUnique();
 
                     b.ToTable("CustomQuotes");
                 });
@@ -602,6 +911,57 @@ namespace Decorex.Api.Data.Migrations
                     b.ToTable("CustomerAddresses");
                 });
 
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.EmailVerificationToken", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("CodeHash")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("CodeSalt")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("ConsumedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("LastSentAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("MaxAttempts")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Purpose")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "CreatedAtUtc");
+
+                    b.ToTable("EmailVerificationTokens");
+                });
+
             modelBuilder.Entity("Decorex.Api.Domain.Entities.FinishedProductProof", b =>
                 {
                     b.Property<Guid>("Id")
@@ -611,11 +971,14 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<DateTimeOffset?>("ApprovedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                    b.Property<string>("ChangeRequestReason")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("ChangesRequestedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<Guid?>("CustomDesignRequestId")
-                        .HasColumnType("uuid");
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("CustomRequestId")
                         .HasColumnType("uuid");
@@ -630,14 +993,353 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<Guid?>("ProofMediaId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ProofMediaIdsJson")
+                        .HasColumnType("text");
+
                     b.Property<int>("VersionNumber")
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("CustomDesignRequestId");
+                    b.HasIndex("CustomRequestId", "VersionNumber")
+                        .IsUnique();
 
                     b.ToTable("FinishedProductProofs");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.InventoryMovement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ActorUserId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("BackorderUsedAfter")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("MovementType")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("OnHandAfter")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("QuantityDelta")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("ReferenceId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ReferenceType")
+                        .HasColumnType("text");
+
+                    b.Property<int>("ReservedAfter")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("VariantId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("VariantId", "CreatedAtUtc");
+
+                    b.ToTable("InventoryMovements");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.LargeQuantityProposal", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("DepositVnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("LeadTimeDays")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Notes")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("ProposedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Quantity")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("RespondedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<long>("UnitPriceVnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RequestId", "Version")
+                        .IsUnique();
+
+                    b.ToTable("LargeQuantityProposals");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.LargeQuantityRequest", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ConvertedOrderId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CustomerId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("CustomerNotes")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateOnly?>("DesiredDate")
+                        .HasColumnType("date");
+
+                    b.Property<int>("ProposalVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<long?>("ProposedDepositVnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<int?>("ProposedLeadTimeDays")
+                        .HasColumnType("integer");
+
+                    b.Property<long?>("ProposedUnitPriceVnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("RequestedQty")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SellerNotes")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("VariantId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("LargeQuantityRequests");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.LeaderboardPeriodHeader", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("FinalizedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsFinalized")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("PeriodKey")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("PeriodType")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RankedCustomersCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RewardsGrantedCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("RuleVersionSnapshotJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PeriodType", "PeriodKey")
+                        .IsUnique();
+
+                    b.ToTable("LeaderboardPeriodHeaders");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.LeaderboardPeriodSnapshot", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("AttainedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("ClampedSpendVnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("CustomerId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("FinalizedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsFinalized")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("PeriodKey")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("PeriodType")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RankPosition")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PeriodType", "PeriodKey", "CustomerId")
+                        .IsUnique();
+
+                    b.ToTable("LeaderboardPeriodSnapshots");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.LeaderboardRewardGrant", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CustomerId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("GrantedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PeriodKey")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("PeriodType")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RankPosition")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("VoucherId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PeriodType", "PeriodKey", "RankPosition")
+                        .IsUnique();
+
+                    b.ToTable("LeaderboardRewardGrants");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.LeaderboardRewardRule", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("DiscountType")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("DiscountValue")
+                        .HasColumnType("bigint");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<long?>("MaxDiscountVnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("MinOrderSubtotalVnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("PeriodType")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RankPosition")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("ValidDays")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PeriodType", "RankPosition")
+                        .IsUnique();
+
+                    b.ToTable("LeaderboardRewardRules");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.LocalityCatalogMeta", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("ChecksumSha256")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("ImportedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("ProvinceCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SourceName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Version")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("WardCount")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("LocalityCatalogMeta");
                 });
 
             modelBuilder.Entity("Decorex.Api.Domain.Entities.LocalityProvince", b =>
@@ -651,6 +1353,9 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsOfficial")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("NameEn")
                         .IsRequired()
                         .HasColumnType("text");
@@ -659,7 +1364,16 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("NormalizedName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("UnitType")
+                        .HasColumnType("text");
+
                     b.HasKey("Code");
+
+                    b.HasIndex("NormalizedName");
 
                     b.ToTable("LocalityProvinces");
                 });
@@ -675,6 +1389,9 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsOfficial")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("NameEn")
                         .IsRequired()
                         .HasColumnType("text");
@@ -683,13 +1400,22 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("NormalizedName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.Property<string>("ProvinceCode")
                         .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("UnitType")
                         .HasColumnType("text");
 
                     b.HasKey("Code");
 
                     b.HasIndex("ProvinceCode");
+
+                    b.HasIndex("ProvinceCode", "NormalizedName");
 
                     b.ToTable("LocalityWards");
                 });
@@ -785,9 +1511,27 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<bool>("IsRead")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsWebVisible")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("RecipientUserId")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<string>("RequiredRole")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ResourceId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ResourceType")
+                        .HasColumnType("text");
+
+                    b.Property<string>("SourceEventId")
+                        .HasColumnType("text");
+
+                    b.Property<int>("TemplateVersion")
+                        .HasColumnType("integer");
 
                     b.Property<string>("TitleEn")
                         .IsRequired()
@@ -840,10 +1584,16 @@ namespace Decorex.Api.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<int?>("AgreedBulkLeadTimeDays")
+                        .HasColumnType("integer");
+
                     b.Property<long>("AgreedShippingFeeVnd")
                         .HasColumnType("bigint");
 
                     b.Property<string>("AppliedVoucherCode")
+                        .HasColumnType("text");
+
+                    b.Property<string>("AppliedVoucherCodesJson")
                         .HasColumnType("text");
 
                     b.Property<DateTimeOffset>("CreatedAtUtc")
@@ -861,6 +1611,15 @@ namespace Decorex.Api.Data.Migrations
 
                     b.Property<bool>("HasCustomItems")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("IdempotencyKey")
+                        .HasColumnType("text");
+
+                    b.Property<int?>("LargeQuantityProposalVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("LargeQuantityRequestId")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("OrderNumber")
                         .IsRequired()
@@ -890,6 +1649,12 @@ namespace Decorex.Api.Data.Migrations
                         .HasColumnType("text");
 
                     b.Property<long>("RefundedAmountVnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("RequestFingerprint")
+                        .HasColumnType("text");
+
+                    b.Property<long>("ShippingVoucherDiscountVnd")
                         .HasColumnType("bigint");
 
                     b.Property<int>("Status")
@@ -923,6 +1688,10 @@ namespace Decorex.Api.Data.Migrations
 
                     b.HasIndex("OrderNumber")
                         .IsUnique();
+
+                    b.HasIndex("CustomerId", "IdempotencyKey")
+                        .IsUnique()
+                        .HasFilter("\"IdempotencyKey\" IS NOT NULL");
 
                     b.ToTable("Orders");
                 });
@@ -987,8 +1756,24 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<int>("AttemptCount")
                         .HasColumnType("integer");
 
+                    b.Property<string>("BodyText")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Channel")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("ClaimedByWorkerId")
+                        .HasColumnType("text");
+
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("DeadLettered")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("DedupeKey")
+                        .HasColumnType("text");
 
                     b.Property<bool>("Dispatched")
                         .HasColumnType("boolean");
@@ -1000,11 +1785,59 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<long>("FencingToken")
+                        .HasColumnType("bigint");
+
+                    b.Property<bool>("IsMarketing")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("LastError")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("LeaseExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("NextAttemptAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("NotificationId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("PayloadJson")
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("RecipientEmail")
+                        .HasColumnType("text");
+
+                    b.Property<string>("RecipientUserId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("RequiredRole")
+                        .HasColumnType("text");
+
+                    b.Property<bool>("RequiresTransactionalEmailConsent")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Subject")
+                        .HasColumnType("text");
+
+                    b.Property<int>("TemplateVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("WishlistVariantId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("DedupeKey")
+                        .IsUnique()
+                        .HasFilter("\"DedupeKey\" IS NOT NULL");
+
+                    b.HasIndex("Status", "NextAttemptAtUtc", "LeaseExpiresAtUtc");
 
                     b.ToTable("OutboxMessages");
                 });
@@ -1127,6 +1960,9 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<Guid?>("OrderId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("ParentPaymentTransactionId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("PaymentReference")
                         .IsRequired()
                         .HasColumnType("text");
@@ -1151,10 +1987,57 @@ namespace Decorex.Api.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ParentPaymentTransactionId");
+
                     b.HasIndex("ProviderName", "ProviderTransactionId")
                         .IsUnique();
 
                     b.ToTable("PaymentTransactions");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.PolicyAcceptanceRecord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("AcceptedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ContentHashSha256")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Context")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Language")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("PolicyDocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PolicySlug")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("PolicyVersionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("VersionNumber")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "PolicySlug", "VersionNumber");
+
+                    b.ToTable("PolicyAcceptanceRecords");
                 });
 
             modelBuilder.Entity("Decorex.Api.Domain.Entities.PolicyDocument", b =>
@@ -1168,6 +2051,12 @@ namespace Decorex.Api.Data.Migrations
 
                     b.Property<int>("CurrentVersionNumber")
                         .HasColumnType("integer");
+
+                    b.Property<int>("PublishedVersionNumber")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("RequiredForRegistration")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("Slug")
                         .IsRequired()
@@ -1191,6 +2080,10 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("ContentHashSha256")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.Property<string>("ContentVi")
                         .IsRequired()
                         .HasColumnType("text");
@@ -1206,11 +2099,17 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("EffectiveAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<bool>("IsPublished")
                         .HasColumnType("boolean");
 
                     b.Property<Guid>("PolicyDocumentId")
                         .HasColumnType("uuid");
+
+                    b.Property<bool>("RequiresReacceptance")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("TitleEn")
                         .IsRequired()
@@ -1307,6 +2206,10 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("NormalizedSearchText")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.Property<Guid?>("OccasionId")
                         .HasColumnType("uuid");
 
@@ -1321,12 +2224,84 @@ namespace Decorex.Api.Data.Migrations
 
                     b.HasIndex("CategoryId");
 
+                    b.HasIndex("NormalizedSearchText");
+
                     b.HasIndex("OccasionId");
 
                     b.HasIndex("Slug")
                         .IsUnique();
 
                     b.ToTable("Products");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.ProductImage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AltTextEn")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("AltTextVi")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("DisplayOrder")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ImageUrl")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<bool>("IsCover")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid?>("MediaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ProductId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProductId", "DisplayOrder");
+
+                    b.ToTable("ProductImages");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.ProductOccasion", b =>
+                {
+                    b.Property<Guid>("ProductId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OccasionId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("ProductId", "OccasionId");
+
+                    b.HasIndex("OccasionId");
+
+                    b.ToTable("ProductOccasions");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.ProductRecipient", b =>
+                {
+                    b.Property<Guid>("ProductId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RecipientGroupId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("ProductId", "RecipientGroupId");
+
+                    b.HasIndex("RecipientGroupId");
+
+                    b.ToTable("ProductRecipients");
                 });
 
             modelBuilder.Entity("Decorex.Api.Domain.Entities.ProductReview", b =>
@@ -1337,6 +2312,12 @@ namespace Decorex.Api.Data.Migrations
 
                     b.Property<bool>("AllowPublicCustomPhoto")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("AppealNotes")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("AppealedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Comment")
                         .IsRequired()
@@ -1355,6 +2336,15 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<bool>("IsHidden")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsMediaHidden")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("MediaIdsJson")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ModerationReason")
+                        .HasColumnType("text");
+
                     b.Property<Guid>("OrderId")
                         .HasColumnType("uuid");
 
@@ -1369,6 +2359,15 @@ namespace Decorex.Api.Data.Migrations
 
                     b.Property<string>("SellerReply")
                         .HasColumnType("text");
+
+                    b.Property<string>("SupplementComment")
+                        .HasColumnType("text");
+
+                    b.Property<string>("SupplementMediaIdsJson")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("SupplementedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
 
@@ -1387,10 +2386,34 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<bool>("AllowBackorder")
                         .HasColumnType("boolean");
 
+                    b.Property<long>("AvailabilityEpisode")
+                        .HasColumnType("bigint");
+
                     b.Property<int>("BackorderCapacityLimit")
                         .HasColumnType("integer");
 
                     b.Property<int>("BackorderUsedQty")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ColorCode")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ColorNameEn")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ColorNameVi")
+                        .HasColumnType("text");
+
+                    b.Property<int>("CommittedQty")
+                        .HasColumnType("integer");
+
+                    b.Property<long?>("DepositFixedVndOverride")
+                        .HasColumnType("bigint");
+
+                    b.Property<int?>("DepositModeOverride")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("DepositPercentOverride")
                         .HasColumnType("integer");
 
                     b.Property<int>("EstimatedLeadTimeDays")
@@ -1398,6 +2421,9 @@ namespace Decorex.Api.Data.Migrations
 
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
+
+                    b.Property<long>("LowStockEpisode")
+                        .HasColumnType("bigint");
 
                     b.Property<int>("LowStockThreshold")
                         .HasColumnType("integer");
@@ -1424,6 +2450,15 @@ namespace Decorex.Api.Data.Migrations
 
                     b.Property<int>("ReservedQty")
                         .HasColumnType("integer");
+
+                    b.Property<string>("SizeCode")
+                        .HasColumnType("text");
+
+                    b.Property<string>("SizeNameEn")
+                        .HasColumnType("text");
+
+                    b.Property<string>("SizeNameVi")
+                        .HasColumnType("text");
 
                     b.Property<string>("Sku")
                         .IsRequired()
@@ -1485,6 +2520,38 @@ namespace Decorex.Api.Data.Migrations
                     b.ToTable("ProviderLocalityMappings");
                 });
 
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.RecipientGroup", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("DisplayOrder")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("NameEn")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("NameVi")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Slug")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Slug")
+                        .IsUnique();
+
+                    b.ToTable("RecipientGroups");
+                });
+
             modelBuilder.Entity("Decorex.Api.Domain.Entities.RefundRecord", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1507,6 +2574,9 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<DateTimeOffset?>("ExecutedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("ExecutionAttempt")
+                        .HasColumnType("integer");
+
                     b.Property<string>("ExecutionMode")
                         .IsRequired()
                         .HasColumnType("text");
@@ -1518,6 +2588,9 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("LastFailureReason")
+                        .HasColumnType("text");
+
                     b.Property<Guid>("OrderId")
                         .HasColumnType("uuid");
 
@@ -1525,6 +2598,10 @@ namespace Decorex.Api.Data.Migrations
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ExternalReference")
+                        .IsUnique()
+                        .HasFilter("\"ExternalReference\" IS NOT NULL");
 
                     b.HasIndex("IdempotencyKey")
                         .IsUnique();
@@ -1560,6 +2637,37 @@ namespace Decorex.Api.Data.Migrations
                     b.ToTable("ReviewReports");
                 });
 
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.ScheduledJobState", b =>
+                {
+                    b.Property<string>("JobKey")
+                        .HasColumnType("text");
+
+                    b.Property<string>("LastError")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("LastFailedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastProcessedPeriodKey")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("LastSucceededAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LeaseExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LeaseOwner")
+                        .HasColumnType("text");
+
+                    b.Property<long>("RunCount")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("JobKey");
+
+                    b.ToTable("ScheduledJobStates");
+                });
+
             modelBuilder.Entity("Decorex.Api.Domain.Entities.SellerInvitation", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1586,6 +2694,9 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<string>("InvitedByOwnerId")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("RevokedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("TokenHash")
                         .IsRequired()
@@ -1615,6 +2726,9 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("ClientParcelReference")
+                        .HasColumnType("text");
+
                     b.Property<long>("CodExpectedVnd")
                         .HasColumnType("bigint");
 
@@ -1630,11 +2744,56 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<DateTimeOffset?>("DeliveredAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("DispatchAttemptCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("DispatchInitiatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("DispatchIntentState")
+                        .HasColumnType("integer");
+
                     b.Property<DateTimeOffset?>("DispatchedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastExternalError")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("ManualQuoteApprovedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ManualQuoteCarrierName")
+                        .HasColumnType("text");
+
+                    b.Property<bool>("ManualQuoteCustomerApproved")
+                        .HasColumnType("boolean");
+
+                    b.Property<long?>("ManualQuoteFeeVnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ManualQuoteNotes")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("ManualQuoteProposedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("OrderId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("OverrideProvinceCode")
+                        .HasColumnType("text");
+
+                    b.Property<string>("OverrideRecipientName")
+                        .HasColumnType("text");
+
+                    b.Property<string>("OverrideRecipientPhone")
+                        .HasColumnType("text");
+
+                    b.Property<string>("OverrideStreetLine")
+                        .HasColumnType("text");
+
+                    b.Property<string>("OverrideWardCode")
+                        .HasColumnType("text");
 
                     b.Property<long>("SellerVarianceVnd")
                         .HasColumnType("bigint");
@@ -1650,6 +2809,10 @@ namespace Decorex.Api.Data.Migrations
                         .HasColumnType("text");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ClientParcelReference")
+                        .IsUnique()
+                        .HasFilter("\"ClientParcelReference\" IS NOT NULL");
 
                     b.HasIndex("OrderId");
 
@@ -1683,6 +2846,59 @@ namespace Decorex.Api.Data.Migrations
                     b.ToTable("ShipmentEvents");
                 });
 
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.SpendLedgerEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CustomerId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("IdempotencyKey")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("OrderId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PeriodMonthKey")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("PeriodWeekKey")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("RecordedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RefundRecordId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("SignedAmountVnd")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique();
+
+                    b.HasIndex("CustomerId", "PeriodMonthKey");
+
+                    b.HasIndex("CustomerId", "PeriodWeekKey");
+
+                    b.ToTable("SpendLedgerEntries");
+                });
+
             modelBuilder.Entity("Decorex.Api.Domain.Entities.StockReservation", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1701,6 +2917,9 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<bool>("IsCommitted")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsDispatched")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("IsReleased")
                         .HasColumnType("boolean");
 
@@ -1714,6 +2933,8 @@ namespace Decorex.Api.Data.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("IsCommitted", "IsReleased", "ExpiresAtUtc");
 
                     b.ToTable("StockReservations");
                 });
@@ -1730,6 +2951,18 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<int>("CatalogDepositMode")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("CodAllowedForCustom")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("CodAllowedForMadeToOrder")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("CodAllowedForStocked")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("CodEnabled")
                         .HasColumnType("boolean");
 
@@ -1742,11 +2975,17 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<int>("CustomOrderDepositPercent")
                         .HasColumnType("integer");
 
+                    b.Property<long>("DefaultCatalogDepositFixedVnd")
+                        .HasColumnType("bigint");
+
                     b.Property<int>("DefaultCatalogDepositPercent")
                         .HasColumnType("integer");
 
                     b.Property<string>("EmailProviderMode")
                         .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("FaviconMediaUrl")
                         .HasColumnType("text");
 
                     b.Property<bool>("FreeAiAssistantEnabled")
@@ -1758,8 +2997,17 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<bool>("IsStorePaused")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("LogoMediaUrl")
+                        .HasColumnType("text");
+
                     b.Property<bool>("LoyaltyProgramEnabled")
                         .HasColumnType("boolean");
+
+                    b.Property<long>("MadeToOrderDepositFixedVnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("MadeToOrderDepositMode")
+                        .HasColumnType("integer");
 
                     b.Property<int>("MadeToOrderDepositPercent")
                         .HasColumnType("integer");
@@ -1792,6 +3040,9 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<bool>("SellerOnboardingCompleted")
                         .HasColumnType("boolean");
 
+                    b.Property<int>("SettingsVersion")
+                        .HasColumnType("integer");
+
                     b.Property<string>("ShippingProviderMode")
                         .IsRequired()
                         .HasColumnType("text");
@@ -1799,12 +3050,33 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<bool>("ShippingProviderVerified")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("SocialFacebookUrl")
+                        .HasColumnType("text");
+
+                    b.Property<string>("SocialInstagramUrl")
+                        .HasColumnType("text");
+
+                    b.Property<string>("SocialTiktokUrl")
+                        .HasColumnType("text");
+
+                    b.Property<string>("SocialZaloUrl")
+                        .HasColumnType("text");
+
                     b.Property<string>("StoreNameEn")
                         .IsRequired()
                         .HasColumnType("text");
 
                     b.Property<string>("StoreNameVi")
                         .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("SupportHoursJson")
+                        .HasColumnType("text");
+
+                    b.Property<string>("TaglineEn")
+                        .HasColumnType("text");
+
+                    b.Property<string>("TaglineVi")
                         .HasColumnType("text");
 
                     b.Property<DateTimeOffset>("UpdatedAtUtc")
@@ -1818,11 +3090,151 @@ namespace Decorex.Api.Data.Migrations
                     b.ToTable("StoreSettings");
                 });
 
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.SupportConversation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CustomerId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("CustomerLastReadAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("LastMessageAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("SellerLastReadAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CustomerId")
+                        .IsUnique();
+
+                    b.ToTable("SupportConversations");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.SupportMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AttachmentMediaIdsJson")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Body")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("ClientMessageId")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IsFromAiEscalation")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid?>("RelatedAfterSalesCaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RelatedCustomRequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RelatedOrderId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SenderRole")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("SenderUserId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("SentAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("SupportConversationId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SupportConversationId");
+
+                    b.HasIndex("ConversationId", "ClientMessageId")
+                        .IsUnique()
+                        .HasFilter("\"ClientMessageId\" IS NOT NULL");
+
+                    b.HasIndex("ConversationId", "SentAtUtc");
+
+                    b.ToTable("SupportMessages");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.UserSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AuthMethod")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DeviceLabel")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("ExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsRevoked")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset>("LastSeenAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("RevokedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "IsRevoked");
+
+                    b.ToTable("UserSessions");
+                });
+
             modelBuilder.Entity("Decorex.Api.Domain.Entities.Voucher", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<bool>("AllowCustomItems")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("AssignedCustomerId")
+                        .HasColumnType("text");
 
                     b.Property<string>("Code")
                         .IsRequired()
@@ -1837,7 +3249,16 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<DateTimeOffset>("ExpiresAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("Group")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("IncompatibleWithGroupsCsv")
+                        .HasColumnType("text");
+
                     b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IsPrivate")
                         .HasColumnType("boolean");
 
                     b.Property<long?>("MaxDiscountVnd")
@@ -1845,6 +3266,9 @@ namespace Decorex.Api.Data.Migrations
 
                     b.Property<long>("MinOrderSubtotalVnd")
                         .HasColumnType("bigint");
+
+                    b.Property<int>("PerCustomerLimit")
+                        .HasColumnType("integer");
 
                     b.Property<string>("RequiredTierCode")
                         .HasColumnType("text");
@@ -1934,6 +3358,39 @@ namespace Decorex.Api.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("WebhookEvents");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.WishlistItem", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CustomerId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("LastNotifiedEpisodeKey")
+                        .HasColumnType("text");
+
+                    b.Property<bool>("NotifyEmailOnRestock")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("NotifyInAppOnRestock")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("VariantId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CustomerId", "VariantId")
+                        .IsUnique();
+
+                    b.ToTable("WishlistItems");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRole", b =>
@@ -2085,41 +3542,76 @@ namespace Decorex.Api.Data.Migrations
                     b.Navigation("Variant");
                 });
 
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.CmsBlockVersion", b =>
+                {
+                    b.HasOne("Decorex.Api.Domain.Entities.CmsBlock", null)
+                        .WithMany()
+                        .HasForeignKey("CmsBlockId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.CommercializationConsent", b =>
+                {
+                    b.HasOne("Decorex.Api.Domain.Entities.CustomDesignRequest", null)
+                        .WithOne("CommercializationConsent")
+                        .HasForeignKey("Decorex.Api.Domain.Entities.CommercializationConsent", "CustomRequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.CustomChangeProposal", b =>
+                {
+                    b.HasOne("Decorex.Api.Domain.Entities.CustomDesignRequest", null)
+                        .WithMany("Amendments")
+                        .HasForeignKey("CustomRequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Decorex.Api.Domain.Entities.CustomDesignMessage", b =>
                 {
                     b.HasOne("Decorex.Api.Domain.Entities.CustomDesignRequest", null)
                         .WithMany("Messages")
-                        .HasForeignKey("CustomDesignRequestId");
-                });
-
-            modelBuilder.Entity("Decorex.Api.Domain.Entities.CustomDesignRequest", b =>
-                {
-                    b.HasOne("Decorex.Api.Domain.Entities.CommercializationConsent", "CommercializationConsent")
-                        .WithMany()
-                        .HasForeignKey("CommercializationConsentId");
-
-                    b.Navigation("CommercializationConsent");
+                        .HasForeignKey("CustomRequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Decorex.Api.Domain.Entities.CustomDesignRevision", b =>
                 {
                     b.HasOne("Decorex.Api.Domain.Entities.CustomDesignRequest", null)
                         .WithMany("Revisions")
-                        .HasForeignKey("CustomDesignRequestId");
+                        .HasForeignKey("CustomRequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Decorex.Api.Domain.Entities.CustomQuote", b =>
                 {
                     b.HasOne("Decorex.Api.Domain.Entities.CustomDesignRequest", null)
                         .WithMany("Quotes")
-                        .HasForeignKey("CustomDesignRequestId");
+                        .HasForeignKey("CustomRequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Decorex.Api.Domain.Entities.FinishedProductProof", b =>
                 {
                     b.HasOne("Decorex.Api.Domain.Entities.CustomDesignRequest", null)
                         .WithMany("Proofs")
-                        .HasForeignKey("CustomDesignRequestId");
+                        .HasForeignKey("CustomRequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.LargeQuantityProposal", b =>
+                {
+                    b.HasOne("Decorex.Api.Domain.Entities.LargeQuantityRequest", null)
+                        .WithMany()
+                        .HasForeignKey("RequestId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Decorex.Api.Domain.Entities.LocalityWard", b =>
@@ -2151,6 +3643,14 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.PaymentTransaction", b =>
+                {
+                    b.HasOne("Decorex.Api.Domain.Entities.PaymentTransaction", null)
+                        .WithMany()
+                        .HasForeignKey("ParentPaymentTransactionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
             modelBuilder.Entity("Decorex.Api.Domain.Entities.PolicyVersion", b =>
                 {
                     b.HasOne("Decorex.Api.Domain.Entities.PolicyDocument", null)
@@ -2175,6 +3675,55 @@ namespace Decorex.Api.Data.Migrations
                     b.Navigation("Category");
 
                     b.Navigation("Occasion");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.ProductImage", b =>
+                {
+                    b.HasOne("Decorex.Api.Domain.Entities.Product", "Product")
+                        .WithMany("Images")
+                        .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Product");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.ProductOccasion", b =>
+                {
+                    b.HasOne("Decorex.Api.Domain.Entities.Occasion", "Occasion")
+                        .WithMany()
+                        .HasForeignKey("OccasionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Decorex.Api.Domain.Entities.Product", "Product")
+                        .WithMany("ProductOccasions")
+                        .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Occasion");
+
+                    b.Navigation("Product");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.ProductRecipient", b =>
+                {
+                    b.HasOne("Decorex.Api.Domain.Entities.Product", "Product")
+                        .WithMany("ProductRecipients")
+                        .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Decorex.Api.Domain.Entities.RecipientGroup", "RecipientGroup")
+                        .WithMany()
+                        .HasForeignKey("RecipientGroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Product");
+
+                    b.Navigation("RecipientGroup");
                 });
 
             modelBuilder.Entity("Decorex.Api.Domain.Entities.ProductVariant", b =>
@@ -2210,6 +3759,13 @@ namespace Decorex.Api.Data.Migrations
                         .HasForeignKey("ShipmentId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.SupportMessage", b =>
+                {
+                    b.HasOne("Decorex.Api.Domain.Entities.SupportConversation", null)
+                        .WithMany("Messages")
+                        .HasForeignKey("SupportConversationId");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<string>", b =>
@@ -2270,6 +3826,10 @@ namespace Decorex.Api.Data.Migrations
 
             modelBuilder.Entity("Decorex.Api.Domain.Entities.CustomDesignRequest", b =>
                 {
+                    b.Navigation("Amendments");
+
+                    b.Navigation("CommercializationConsent");
+
                     b.Navigation("Messages");
 
                     b.Navigation("Proofs");
@@ -2300,12 +3860,23 @@ namespace Decorex.Api.Data.Migrations
 
             modelBuilder.Entity("Decorex.Api.Domain.Entities.Product", b =>
                 {
+                    b.Navigation("Images");
+
+                    b.Navigation("ProductOccasions");
+
+                    b.Navigation("ProductRecipients");
+
                     b.Navigation("Variants");
                 });
 
             modelBuilder.Entity("Decorex.Api.Domain.Entities.Shipment", b =>
                 {
                     b.Navigation("Events");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.SupportConversation", b =>
+                {
+                    b.Navigation("Messages");
                 });
 #pragma warning restore 612, 618
         }

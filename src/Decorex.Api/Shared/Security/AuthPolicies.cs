@@ -21,6 +21,7 @@ public static class AppPolicies
     public const string SellerOnly = "SellerOnly";
     public const string CustomerOnly = "CustomerOnly";
     public const string OwnerOrSeller = "OwnerOrSeller";
+    public const string SellerOrCustomer = "SellerOrCustomer";
     public const string AuthenticatedUser = "AuthenticatedUser";
 }
 
@@ -42,7 +43,7 @@ public sealed class JwtTokenService
         _options = options.Value;
     }
 
-    public (string Token, DateTimeOffset ExpiresAtUtc) CreateToken(ApplicationUser user, IList<string> roles)
+    public (string Token, DateTimeOffset ExpiresAtUtc) CreateToken(ApplicationUser user, IList<string> roles, Guid? sessionId = null)
     {
         var expiresAt = DateTimeOffset.UtcNow.AddMinutes(_options.ExpirationMinutes);
         var claims = new List<Claim>
@@ -55,6 +56,10 @@ public sealed class JwtTokenService
             new("security_stamp", user.SecurityStamp ?? string.Empty),
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N"))
         };
+        if (sessionId.HasValue)
+        {
+            claims.Add(new Claim("sid", sessionId.Value.ToString("N")));
+        }
 
         foreach (var role in roles)
         {

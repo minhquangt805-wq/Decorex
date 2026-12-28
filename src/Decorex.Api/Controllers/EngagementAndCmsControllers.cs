@@ -61,6 +61,11 @@ public sealed class LoyaltyAndVouchersController : ControllerBase
     public async Task<ActionResult<IReadOnlyList<VoucherDto>>> ListVouchers(CancellationToken ct) =>
         Ok(await _service.ListActiveVouchersAsync(ct));
 
+    [HttpGet("vouchers/my-wallet")]
+    [Authorize(Policy = AppPolicies.CustomerOnly)]
+    public async Task<ActionResult<IReadOnlyList<VoucherDto>>> ListMyVoucherWallet(CancellationToken ct) =>
+        Ok(await _service.ListCustomerVoucherWalletAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!, ct));
+
     [HttpPost("vouchers")]
     [Authorize(Policy = AppPolicies.SellerOnly)]
     [ProducesResponseType(typeof(VoucherDto), StatusCodes.Status201Created)]
@@ -101,6 +106,13 @@ public sealed class NotificationsController : ControllerBase
         await _service.MarkNotificationReadAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!, notificationId, ct);
         return NoContent();
     }
+
+    [HttpPost("read-all")]
+    public async Task<IActionResult> MarkAllRead(CancellationToken ct)
+    {
+        await _service.MarkAllNotificationsReadAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!, ct);
+        return NoContent();
+    }
 }
 
 [ApiController]
@@ -114,8 +126,8 @@ public sealed class CmsPoliciesAnalyticsAiController : ControllerBase
 
     [HttpGet("cms/blocks")]
     [AllowAnonymous]
-    public async Task<ActionResult<IReadOnlyList<CmsBlockDto>>> ListCmsBlocks(CancellationToken ct) =>
-        Ok(await _service.ListCmsBlocksAsync(includeDrafts: User.IsInRole(AppRoles.Seller), ct));
+    public async Task<ActionResult<IReadOnlyList<CmsBlockDto>>> ListCmsBlocks([FromQuery] bool includeDrafts = false, CancellationToken ct = default) =>
+        Ok(await _service.ListCmsBlocksAsync(includeDrafts && User.IsInRole(AppRoles.Seller), ct));
 
     [HttpPut("cms/blocks")]
     [Authorize(Policy = AppPolicies.SellerOnly)]
@@ -124,8 +136,24 @@ public sealed class CmsPoliciesAnalyticsAiController : ControllerBase
 
     [HttpGet("policies")]
     [AllowAnonymous]
-    public async Task<ActionResult<IReadOnlyList<PolicyDocumentDto>>> ListPolicies(CancellationToken ct) =>
-        Ok(await _service.ListPoliciesAsync(ct));
+    public async Task<ActionResult<IReadOnlyList<PolicyDocumentDto>>> ListPolicies([FromQuery] bool includeDrafts = false, CancellationToken ct = default)
+    {
+        var canSeeDrafts = includeDrafts && (User.IsInRole(AppRoles.Owner) || User.IsInRole(AppRoles.Seller));
+        return Ok(await _service.ListPoliciesAsync(canSeeDrafts, ct));
+    }
+
+    [HttpGet("policies/registration")]
+    [AllowAnonymous]
+    public async Task<ActionResult<IReadOnlyList<RegistrationPolicyItemDto>>> GetRegistrationPolicies(CancellationToken ct) =>
+        Ok(await _service.GetRegistrationPoliciesAsync(ct));
+
+    [HttpPost("policies/{slug}/accept")]
+    [Authorize]
+    public async Task<IActionResult> AcceptPolicy(string slug, [FromBody] AcceptPolicyVersionRequest req, CancellationToken ct)
+    {
+        await _service.AcceptPolicyVersionAsync(slug, User.FindFirstValue(ClaimTypes.NameIdentifier)!, req, ct);
+        return NoContent();
+    }
 
     [HttpPut("policies/{slug}")]
     [Authorize(Policy = AppPolicies.OwnerOrSeller)]

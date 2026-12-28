@@ -43,34 +43,18 @@ public static class DevelopmentDataSeeder
         // 2. Development Accounts
         var owner = await EnsureUserAsync(userManager, OwnerEmail, "Owner Admin (Dev)", AppRoles.Owner, "vi", true);
         var seller = await EnsureUserAsync(userManager, SellerEmail, "Handmade Wool Seller (Dev)", AppRoles.Seller, "vi", true);
+        if (!seller.CanManageProviderIntegrations)
+        {
+            seller.CanManageProviderIntegrations = true;
+            await userManager.UpdateAsync(seller);
+        }
         var customer1 = await EnsureUserAsync(userManager, Customer1Email, "Nguyen Minh Anh (Dev)", AppRoles.Customer, "vi", true);
         var customer2 = await EnsureUserAsync(userManager, Customer2Email, "Tran Gia Bao (Dev)", AppRoles.Customer, "en", true);
 
-        // 3. Two-tier Vietnam Locality Catalog (Province -> Ward, NO legacy District per B18/FR-37)
-        if (!await db.LocalityProvinces.AnyAsync())
-        {
-            var hn = new LocalityProvince { Code = "VN-HN", NameVi = "Thành phố Hà Nội", NameEn = "Ha Noi City" };
-            var hcm = new LocalityProvince { Code = "VN-HCM", NameVi = "Thành phố Hồ Chí Minh", NameEn = "Ho Chi Minh City" };
-            var dn = new LocalityProvince { Code = "VN-DN", NameVi = "Thành phố Đà Nẵng", NameEn = "Da Nang City" };
-            db.LocalityProvinces.AddRange(hn, hcm, dn);
-
-            db.LocalityWards.AddRange(
-                new LocalityWard { Code = "VN-HN-001", ProvinceCode = "VN-HN", NameVi = "Phường Hoàn Kiếm", NameEn = "Hoan Kiem Ward" },
-                new LocalityWard { Code = "VN-HN-002", ProvinceCode = "VN-HN", NameVi = "Phường Cầu Giấy", NameEn = "Cau Giay Ward" },
-                new LocalityWard { Code = "VN-HCM-001", ProvinceCode = "VN-HCM", NameVi = "Phường Bến Nghé", NameEn = "Ben Nghe Ward" },
-                new LocalityWard { Code = "VN-HCM-002", ProvinceCode = "VN-HCM", NameVi = "Phường Thảo Điền", NameEn = "Thao Dien Ward" },
-                new LocalityWard { Code = "VN-DN-001", ProvinceCode = "VN-DN", NameVi = "Phường Hải Châu", NameEn = "Hai Chau Ward" }
-            );
-
-            db.ProviderLocalityMappings.AddRange(
-                new ProviderLocalityMapping { ProviderName = "GHN", ProvinceCode = "VN-HN", WardCode = "VN-HN-001", ExternalProvinceId = "201", ExternalDistrictId = "1482", ExternalWardCode = "1A0101" },
-                new ProviderLocalityMapping { ProviderName = "GHN", ProvinceCode = "VN-HN", WardCode = "VN-HN-002", ExternalProvinceId = "201", ExternalDistrictId = "1485", ExternalWardCode = "1A0601" },
-                new ProviderLocalityMapping { ProviderName = "GHN", ProvinceCode = "VN-HCM", WardCode = "VN-HCM-001", ExternalProvinceId = "202", ExternalDistrictId = "1442", ExternalWardCode = "20101" },
-                new ProviderLocalityMapping { ProviderName = "GHN", ProvinceCode = "VN-HCM", WardCode = "VN-HCM-002", ExternalProvinceId = "202", ExternalDistrictId = "3695", ExternalWardCode = "90737" },
-                new ProviderLocalityMapping { ProviderName = "GHN", ProvinceCode = "VN-DN", WardCode = "VN-DN-001", ExternalProvinceId = "203", ExternalDistrictId = "1526", ExternalWardCode = "40101" }
-            );
-            await db.SaveChangesAsync();
-        }
+        // 3. Official 34-province / 3,321-ward Vietnam Locality Catalog + explicitly test-only legacy dev aliases (IsOfficial=false)
+        await CoreBootstrapSeeder.SyncVietnamLocalitiesAsync(db);
+        await EnsureLegacyDevLocalityAliasesAsync(db);
+        await CoreBootstrapSeeder.EnsureBaselinePoliciesAsync(db);
 
         // 4. Store Settings
         if (!await db.StoreSettings.AnyAsync())
@@ -91,7 +75,7 @@ public static class DevelopmentDataSeeder
                 DefaultCatalogDepositPercent = 0,
                 MadeToOrderDepositPercent = 30,
                 CustomOrderDepositPercent = 50,
-                PaymentHoldMinutes = 30,
+                PaymentHoldMinutes = 15,
                 GlobalBackorderCapacityLimit = 25,
                 ManualAlternateCarrierEnabled = false,
                 LoyaltyProgramEnabled = true,
@@ -149,6 +133,11 @@ public static class DevelopmentDataSeeder
             var occVal = new Occasion { Slug = "valentine", NameVi = "Lễ Tình Nhân", NameEn = "Valentine", DisplayOrder = 3 };
             db.Occasions.AddRange(occGrad, occBday, occVal);
 
+            var recPartner = new RecipientGroup { Slug = "partner", NameVi = "Người Yêu", NameEn = "Partner", DisplayOrder = 1 };
+            var recFriend = new RecipientGroup { Slug = "friend", NameVi = "Bạn Bè", NameEn = "Friend", DisplayOrder = 2 };
+            var recFamily = new RecipientGroup { Slug = "family", NameVi = "Gia Đình", NameEn = "Family", DisplayOrder = 3 };
+            db.RecipientGroups.AddRange(recPartner, recFriend, recFamily);
+
             var packSmall = new PackingProfile { Name = "Small Box 350g", WeightGrams = 350, LengthCm = 20, WidthCm = 15, HeightCm = 10, CanShareParcel = true };
             var packMedium = new PackingProfile { Name = "Bouquet Box 650g", WeightGrams = 650, LengthCm = 35, WidthCm = 22, HeightCm = 15, CanShareParcel = true };
             db.PackingProfiles.AddRange(packSmall, packMedium);
@@ -160,15 +149,18 @@ public static class DevelopmentDataSeeder
                 NameEn = "Handmade Crochet Sunflower Bouquet",
                 DescriptionVi = "Hoa hướng dương móc thủ công từ len milk cotton 125g, bền màu theo năm tháng.",
                 DescriptionEn = "Hand-crocheted sunflower bouquet made with soft milk cotton yarn.",
+                NormalizedSearchText = Decorex.Api.Shared.TextNormalizer.NormalizeSearch("Bó Hoa Hướng Dương Len Móc Handmade Crochet Sunflower Bouquet sunflower-crochet-bouquet"),
                 Category = catBouquet,
                 Occasion = occGrad,
                 Kind = ProductKind.Stocked,
                 IsPublished = true,
                 PrimaryImageUrl = "/media/public/sunflower-bouquet.webp",
+                ProductOccasions = { new ProductOccasion { Occasion = occGrad }, new ProductOccasion { Occasion = occBday } },
+                ProductRecipients = { new ProductRecipient { RecipientGroup = recFriend }, new ProductRecipient { RecipientGroup = recFamily } },
                 Variants =
                 {
-                    new ProductVariant { Sku = "SUN-03", NameVi = "Bó 3 bông", NameEn = "3-Stem Bouquet", PriceVnd = 280_000, OnHandQty = 50, AllowBackorder = true, BackorderCapacityLimit = 10, EstimatedLeadTimeDays = 3, PackingProfile = packMedium },
-                    new ProductVariant { Sku = "SUN-05", NameVi = "Bó 5 bông", NameEn = "5-Stem Bouquet", PriceVnd = 420_000, OnHandQty = 30, AllowBackorder = true, BackorderCapacityLimit = 8, EstimatedLeadTimeDays = 4, PackingProfile = packMedium }
+                    new ProductVariant { Sku = "SUN-03", NameVi = "Bó 3 bông", NameEn = "3-Stem Bouquet", ColorCode = "yellow", ColorNameVi = "Vàng", ColorNameEn = "Yellow", SizeCode = "M", SizeNameVi = "Vừa", SizeNameEn = "Medium", PriceVnd = 280_000, OnHandQty = 50, AllowBackorder = true, BackorderCapacityLimit = 10, EstimatedLeadTimeDays = 3, PackingProfile = packMedium },
+                    new ProductVariant { Sku = "SUN-05", NameVi = "Bó 5 bông", NameEn = "5-Stem Bouquet", ColorCode = "yellow", ColorNameVi = "Vàng", ColorNameEn = "Yellow", SizeCode = "L", SizeNameVi = "Lớn", SizeNameEn = "Large", PriceVnd = 420_000, OnHandQty = 30, AllowBackorder = true, BackorderCapacityLimit = 8, EstimatedLeadTimeDays = 4, PackingProfile = packMedium }
                 }
             };
 
@@ -179,14 +171,17 @@ public static class DevelopmentDataSeeder
                 NameEn = "Pastel Crochet Bunny Plush",
                 DescriptionVi = "Thú bông len móc an toàn cho quà tặng sinh nhật, nhận móc theo đơn khi hết hàng sẵn.",
                 DescriptionEn = "Soft handmade crochet bunny plush, available for made-to-order when stocked units sell out.",
+                NormalizedSearchText = Decorex.Api.Shared.TextNormalizer.NormalizeSearch("Thỏ Len Pastel Móc Tay Pastel Crochet Bunny Plush pastel-bunny-amigurumi"),
                 Category = catPlush,
                 Occasion = occBday,
                 Kind = ProductKind.Backorderable,
                 IsPublished = true,
                 PrimaryImageUrl = "/media/public/pastel-bunny.webp",
+                ProductOccasions = { new ProductOccasion { Occasion = occBday } },
+                ProductRecipients = { new ProductRecipient { RecipientGroup = recFriend }, new ProductRecipient { RecipientGroup = recPartner } },
                 Variants =
                 {
-                    new ProductVariant { Sku = "BUN-CRM-M", NameVi = "Màu Kem 22cm (Đặt làm)", NameEn = "Cream 22cm (Made to Order)", PriceVnd = 350_000, OnHandQty = 0, AllowBackorder = true, BackorderCapacityLimit = 6, EstimatedLeadTimeDays = 5, PackingProfile = packSmall }
+                    new ProductVariant { Sku = "BUN-CRM-M", NameVi = "Màu Kem 22cm (Đặt làm)", NameEn = "Cream 22cm (Made to Order)", ColorCode = "cream", ColorNameVi = "Kem", ColorNameEn = "Cream", SizeCode = "M", SizeNameVi = "22cm", SizeNameEn = "22cm", PriceVnd = 350_000, OnHandQty = 0, AllowBackorder = true, BackorderCapacityLimit = 6, EstimatedLeadTimeDays = 5, PackingProfile = packSmall }
                 }
             };
 
@@ -197,14 +192,17 @@ public static class DevelopmentDataSeeder
                 NameEn = "Crochet Rose & Tulip Gift Set",
                 DescriptionVi = "Kết hợp hoa hồng đỏ và tulip pastel kèm thiệp viết tay.",
                 DescriptionEn = "Crochet red rose and pastel tulip set with handwritten card.",
+                NormalizedSearchText = Decorex.Api.Shared.TextNormalizer.NormalizeSearch("Set Hoa Hồng & Tulip Len Crochet Rose & Tulip Gift Set rose-tulip-valentine-set"),
                 Category = catBouquet,
                 Occasion = occVal,
                 Kind = ProductKind.Stocked,
                 IsPublished = true,
                 PrimaryImageUrl = "/media/public/rose-tulip.webp",
+                ProductOccasions = { new ProductOccasion { Occasion = occVal } },
+                ProductRecipients = { new ProductRecipient { RecipientGroup = recPartner } },
                 Variants =
                 {
-                    new ProductVariant { Sku = "ROS-TUL-01", NameVi = "Set Tiêu Chuẩn", NameEn = "Standard Set", PriceVnd = 320_000, OnHandQty = 2, AllowBackorder = false, BackorderCapacityLimit = 0, EstimatedLeadTimeDays = 2, LowStockThreshold = 3, PackingProfile = packMedium }
+                    new ProductVariant { Sku = "ROS-TUL-01", NameVi = "Set Tiêu Chuẩn", NameEn = "Standard Set", ColorCode = "red", ColorNameVi = "Đỏ", ColorNameEn = "Red", SizeCode = "S", SizeNameVi = "Nhỏ", SizeNameEn = "Small", PriceVnd = 320_000, OnHandQty = 2, AllowBackorder = false, BackorderCapacityLimit = 0, EstimatedLeadTimeDays = 2, LowStockThreshold = 3, PackingProfile = packMedium }
                 }
             };
 
@@ -215,11 +213,14 @@ public static class DevelopmentDataSeeder
                 NameEn = "Custom Pet Portrait Amigurumi",
                 DescriptionVi = "Thiết kế riêng theo ảnh thú cưng của bạn. Duyệt mẫu và báo giá riêng tư theo tài khoản.",
                 DescriptionEn = "Bespoke crochet figurine based on your pet's photo with private design approval.",
+                NormalizedSearchText = Decorex.Api.Shared.TextNormalizer.NormalizeSearch("Đặt Móc Thú Cưng Theo Ảnh Riêng Custom Pet Portrait Amigurumi custom-pet-portrait-crochet"),
                 Category = catDecor,
                 Occasion = occBday,
                 Kind = ProductKind.CustomTemplate,
                 IsPublished = true,
                 PrimaryImageUrl = "/media/public/custom-pet.webp",
+                ProductOccasions = { new ProductOccasion { Occasion = occBday } },
+                ProductRecipients = { new ProductRecipient { RecipientGroup = recFamily } },
                 Variants =
                 {
                     new ProductVariant { Sku = "CUS-PET-BASE", NameVi = "Khởi điểm thiết kế riêng", NameEn = "Custom Design Starting Tier", PriceVnd = 600_000, OnHandQty = 0, AllowBackorder = false, BackorderCapacityLimit = 0, EstimatedLeadTimeDays = 10, PackingProfile = packSmall }
@@ -441,5 +442,68 @@ public static class DevelopmentDataSeeder
         }
 
         return user;
+    }
+
+    /// <summary>
+    /// Explicitly test/dev-only legacy synthetic locality aliases (VN-HN / VN-HCM / VN-DN) marked IsOfficial=false.
+    /// Never runs in Production; preserves legacy dev fixtures & historical snapshots without fabricating GHN mappings for official 3,321 wards.
+    /// </summary>
+    private static async Task EnsureLegacyDevLocalityAliasesAsync(AppDbContext db)
+    {
+        var legacyProvinces = new[]
+        {
+            ("VN-HN", "Thành phố Hà Nội (Dev Alias)", "Ha Noi City (Dev Alias)"),
+            ("VN-HCM", "Thành phố Hồ Chí Minh (Dev Alias)", "Ho Chi Minh City (Dev Alias)"),
+            ("VN-DN", "Thành phố Đà Nẵng (Dev Alias)", "Da Nang City (Dev Alias)")
+        };
+
+        foreach (var (code, vi, en) in legacyProvinces)
+        {
+            if (!await db.LocalityProvinces.AnyAsync(p => p.Code == code))
+            {
+                db.LocalityProvinces.Add(new LocalityProvince
+                {
+                    Code = code, NameVi = vi, NameEn = en, UnitType = "DevAlias",
+                    NormalizedName = Decorex.Api.Shared.TextNormalizer.NormalizeSearch($"{vi} {en} {code}"),
+                    IsOfficial = false, IsActive = true, CatalogVersion = 1
+                });
+            }
+        }
+        await db.SaveChangesAsync();
+
+        var legacyWards = new[]
+        {
+            ("VN-HN-001", "VN-HN", "Phường Hoàn Kiếm (Dev Alias)", "Hoan Kiem Ward (Dev Alias)"),
+            ("VN-HN-002", "VN-HN", "Phường Cầu Giấy (Dev Alias)", "Cau Giay Ward (Dev Alias)"),
+            ("VN-HCM-001", "VN-HCM", "Phường Bến Nghé (Dev Alias)", "Ben Nghe Ward (Dev Alias)"),
+            ("VN-HCM-002", "VN-HCM", "Phường Thảo Điền (Dev Alias)", "Thao Dien Ward (Dev Alias)"),
+            ("VN-DN-001", "VN-DN", "Phường Hải Châu (Dev Alias)", "Hai Chau Ward (Dev Alias)")
+        };
+
+        foreach (var (wCode, pCode, vi, en) in legacyWards)
+        {
+            if (!await db.LocalityWards.AnyAsync(w => w.Code == wCode))
+            {
+                db.LocalityWards.Add(new LocalityWard
+                {
+                    Code = wCode, ProvinceCode = pCode, NameVi = vi, NameEn = en, UnitType = "DevAlias",
+                    NormalizedName = Decorex.Api.Shared.TextNormalizer.NormalizeSearch($"{vi} {en} {wCode}"),
+                    IsOfficial = false, IsActive = true, CatalogVersion = 1
+                });
+            }
+        }
+
+        if (!await db.ProviderLocalityMappings.AnyAsync())
+        {
+            db.ProviderLocalityMappings.AddRange(
+                new ProviderLocalityMapping { ProviderName = "GHN", ProvinceCode = "VN-HN", WardCode = "VN-HN-001", ExternalProvinceId = "201", ExternalDistrictId = "1482", ExternalWardCode = "1A0101" },
+                new ProviderLocalityMapping { ProviderName = "GHN", ProvinceCode = "VN-HN", WardCode = "VN-HN-002", ExternalProvinceId = "201", ExternalDistrictId = "1485", ExternalWardCode = "1A0601" },
+                new ProviderLocalityMapping { ProviderName = "GHN", ProvinceCode = "VN-HCM", WardCode = "VN-HCM-001", ExternalProvinceId = "202", ExternalDistrictId = "1442", ExternalWardCode = "20101" },
+                new ProviderLocalityMapping { ProviderName = "GHN", ProvinceCode = "VN-HCM", WardCode = "VN-HCM-002", ExternalProvinceId = "202", ExternalDistrictId = "3695", ExternalWardCode = "90737" },
+                new ProviderLocalityMapping { ProviderName = "GHN", ProvinceCode = "VN-DN", WardCode = "VN-DN-001", ExternalProvinceId = "203", ExternalDistrictId = "1526", ExternalWardCode = "40101" }
+            );
+        }
+
+        await db.SaveChangesAsync();
     }
 }

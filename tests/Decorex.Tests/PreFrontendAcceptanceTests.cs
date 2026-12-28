@@ -22,8 +22,11 @@ using Xunit.Abstractions;
 namespace Decorex.Tests;
 
 [Collection("DecorexPostgres")]
-public sealed class PreFrontendAcceptanceTests
+public sealed class PreFrontendAcceptanceTests : IAsyncLifetime
 {
+    public Task InitializeAsync() => _factory.ResetToCleanSeedAsync();
+    public Task DisposeAsync() => Task.CompletedTask;
+
     private readonly DecorexApiFactory _factory;
     private readonly HttpClient _client;
     private readonly ITestOutputHelper _output;
@@ -74,12 +77,17 @@ public sealed class PreFrontendAcceptanceTests
             DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(10)))).EnsureSuccessStatusCode();
 
         // Register 4 customers & prepare all 4 carts FIRST, then fire all 4 checkouts simultaneously!
+        var regPolicies = await _client.GetFromJsonAsync<List<RegistrationPolicyItemDto>>("/api/v1/policies/registration", JsonOpts);
+        var acceptedPolicies = regPolicies!.Select(p => new AcceptedPolicyInput(p.Slug, p.VersionNumber)).ToList();
         var prepared = new List<(HttpClient Client, Guid AddressId, string? VoucherCode)>();
         for (int i = 0; i < 4; i++)
         {
             var email = $"race-{i}-{Guid.NewGuid():N}@decorex.local";
-            (await _client.PostAsJsonAsync("/api/v1/auth/register",
-                new RegisterCustomerRequest(email, "RacePass@123", $"Race User {i}", "vi"))).EnsureSuccessStatusCode();
+            var reg = await (await _client.PostAsJsonAsync("/api/v1/auth/register",
+                new RegisterCustomerRequest(email, "RacePass@123", $"Race User {i}", "vi", acceptedPolicies)))
+                .Content.ReadFromJsonAsync<RegisterCustomerResponse>(JsonOpts);
+            (await _client.PostAsJsonAsync("/api/v1/auth/verify-email",
+                new VerifyEmailRequest(email, reg!.DevVerificationOtp!, false))).EnsureSuccessStatusCode();
             var cust = await LoginAsync(email, "RacePass@123");
             var addr = await (await cust.PostAsJsonAsync("/api/v1/addresses",
                 new UpsertCustomerAddressRequest($"Race User {i}", "0944444444", "VN-HN", "VN-HN-001", "1 Race St", true)))
@@ -137,7 +145,7 @@ public sealed class PreFrontendAcceptanceTests
         Assert.Equal(OrderStatus.Confirmed, afterPart2!.Status);
         Assert.Equal(ob.AmountVnd, afterPart2.PaidAmountVnd); // Zero double-credit!
 
-        // 3. Q11 Manual Refund lifecycle: Approved (no bank ref) -> confirm-payout -> Executed -> second confirm-payout rejected (400)
+        // 3. Q11 Manual Refund lifecycle: Approved (no bank ref) -> confirm-payout -> Executed -> exact retry idempotent; conflicting evidence rejected
         var refundResp = await seller.PostAsJsonAsync("/api/v1/refunds",
             new CreateRefundRequest(order.Id, null, $"MANREF-{Guid.NewGuid():N}", 25_000, ExecutionMode: "Manual"));
         Assert.Equal(HttpStatusCode.Created, refundResp.StatusCode);
@@ -152,7 +160,14 @@ public sealed class PreFrontendAcceptanceTests
         Assert.Equal("VCB-FT-998877", executed.ExternalReference);
 
         var confirm2 = await seller.PostAsync($"/api/v1/refunds/{refund.Id}/confirm-payout?externalReference=VCB-FT-998877", null);
-        Assert.Equal(HttpStatusCode.BadRequest, confirm2.StatusCode);
+        confirm2.EnsureSuccessStatusCode();
+        var same = (await confirm2.Content.ReadFromJsonAsync<RefundRecordDto>(JsonOpts))!;
+        Assert.Equal(executed.Id, same.Id);
+        Assert.Equal(executed.ExecutedAtUtc, same.ExecutedAtUtc);
+        var conflicting = await seller.PostAsync($"/api/v1/refunds/{refund.Id}/confirm-payout?externalReference=DIFFERENT-EVIDENCE", null);
+        Assert.Equal(HttpStatusCode.BadRequest, conflicting.StatusCode);
+        var finalOrder = await customer1.GetFromJsonAsync<OrderDetailDto>($"/api/v1/orders/{order.Id}", JsonOpts);
+        Assert.Equal(25_000, finalOrder!.RefundedAmountVnd);
     }
 
     [Fact]
@@ -166,7 +181,11 @@ public sealed class PreFrontendAcceptanceTests
         var custom = await (await customer2.PostAsJsonAsync("/api/v1/custom-requests",
             new CreateCustomRequestDto("Custom Scarf", "Merino wool scarf", 500_000, null)))
             .Content.ReadFromJsonAsync<CustomRequestDetailDto>(JsonOpts);
-        var quote = await (await seller.PostAsJsonAsync($"/api/v1/custom-requests/{custom!.Id}/quotes",
+        var rev = await (await seller.PostAsJsonAsync($"/api/v1/custom-requests/{custom!.Id}/revisions",
+            new ProposeDesignRevisionRequest("Sketch v1", null)))
+            .Content.ReadFromJsonAsync<CustomDesignRevisionDto>(JsonOpts);
+        (await customer2.PostAsync($"/api/v1/custom-requests/{custom.Id}/revisions/{rev!.Id}/approve", null)).EnsureSuccessStatusCode();
+        var quote = await (await seller.PostAsJsonAsync($"/api/v1/custom-requests/{custom.Id}/quotes",
             new CreateCustomQuoteRequest(480_000, 30_000, 200_000, 7, 5)))
             .Content.ReadFromJsonAsync<CustomQuoteDto>(JsonOpts);
         (await customer2.PostAsync($"/api/v1/custom-requests/{custom.Id}/quotes/{quote!.Id}/accept", null)).EnsureSuccessStatusCode();
@@ -213,7 +232,7 @@ public sealed class PreFrontendAcceptanceTests
             s!.StoreNameVi, s.StoreNameEn, s.ContactPhone, s.ContactEmail, s.PickupAddressLine,
             s.PickupProvinceCode, s.PickupWardCode, false, CodEnabled: false, s.MaxCodAmountVnd,
             s.DefaultCatalogDepositPercent, s.MadeToOrderDepositPercent, s.CustomOrderDepositPercent,
-            s.PaymentHoldMinutes, s.GlobalBackorderCapacityLimit, s.ManualAlternateCarrierEnabled,
+            s.GlobalBackorderCapacityLimit, s.ManualAlternateCarrierEnabled,
             s.LoyaltyProgramEnabled, s.FreeAiAssistantEnabled))).EnsureSuccessStatusCode();
         try
         {
@@ -227,15 +246,18 @@ public sealed class PreFrontendAcceptanceTests
                 s.StoreNameVi, s.StoreNameEn, s.ContactPhone, s.ContactEmail, s.PickupAddressLine,
                 s.PickupProvinceCode, s.PickupWardCode, false, CodEnabled: true, s.MaxCodAmountVnd,
                 s.DefaultCatalogDepositPercent, s.MadeToOrderDepositPercent, s.CustomOrderDepositPercent,
-                s.PaymentHoldMinutes, s.GlobalBackorderCapacityLimit, s.ManualAlternateCarrierEnabled,
+                s.GlobalBackorderCapacityLimit, s.ManualAlternateCarrierEnabled,
                 s.LoyaltyProgramEnabled, s.FreeAiAssistantEnabled))).EnsureSuccessStatusCode();
         }
 
-        // Backdate reservation expiry and run maintenance sweep
+        // Place an unpaid online-payment order (PendingPayment hold), backdate its expiry, and run maintenance sweep
+        var unpaidOnlineOrder = await (await customer2.PostAsJsonAsync("/api/v1/orders",
+            new PlaceOrderRequest(addresses[0].Id, PreferCodForRemainingBalance: false, BuyNowItem: new BuyNowItemInput(prod!.Variants[0].Id, 1))))
+            .Content.ReadFromJsonAsync<OrderDetailDto>(JsonOpts);
         using (var scope = _factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var res = await db.StockReservations.FirstAsync(r => r.OrderId == unpaidOrder!.Id);
+            var res = await db.StockReservations.FirstAsync(r => r.OrderId == unpaidOnlineOrder!.Id);
             res.ExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(-5);
             await db.SaveChangesAsync();
         }

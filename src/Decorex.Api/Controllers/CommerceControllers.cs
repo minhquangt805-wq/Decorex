@@ -47,6 +47,11 @@ public sealed class CheckoutAndOrdersController : ControllerBase
     public async Task<ActionResult<CheckoutPreviewResponse>> Preview([FromBody] CheckoutPreviewRequest req, CancellationToken ct) =>
         Ok(await _service.PreviewCheckoutAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!, req, ct));
 
+    [HttpPost("checkout/suggest-vouchers")]
+    [Authorize(Policy = AppPolicies.CustomerOnly)]
+    public async Task<ActionResult<SuggestedVoucherComboDto>> SuggestVouchers([FromBody] CheckoutPreviewRequest req, CancellationToken ct) =>
+        Ok(await _service.SuggestBestVouchersAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!, req, ct));
+
     [HttpPost("orders")]
     [Authorize(Policy = AppPolicies.CustomerOnly)]
     [ProducesResponseType(typeof(OrderDetailDto), StatusCodes.Status201Created)]
@@ -57,7 +62,7 @@ public sealed class CheckoutAndOrdersController : ControllerBase
     }
 
     [HttpGet("orders")]
-    [Authorize]
+    [Authorize(Policy = AppPolicies.SellerOrCustomer)]
     public async Task<ActionResult<PagedResult<OrderDetailDto>>> ListOrders(
         [FromQuery] OrderStatus? status,
         [FromQuery] int page = 1,
@@ -65,20 +70,16 @@ public sealed class CheckoutAndOrdersController : ControllerBase
         CancellationToken ct = default)
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
-        var role = User.IsInRole(AppRoles.Seller) ? AppRoles.Seller
-            : User.IsInRole(AppRoles.Owner) ? AppRoles.Owner
-            : AppRoles.Customer;
+        var role = User.IsInRole(AppRoles.Seller) ? AppRoles.Seller : AppRoles.Customer;
         return Ok(await _service.ListOrdersAsync(userId, role, status, page, pageSize, ct));
     }
 
     [HttpGet("orders/{orderId:guid}")]
-    [Authorize]
+    [Authorize(Policy = AppPolicies.SellerOrCustomer)]
     public async Task<ActionResult<OrderDetailDto>> GetOrder(Guid orderId, CancellationToken ct)
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
-        var role = User.IsInRole(AppRoles.Seller) ? AppRoles.Seller
-            : User.IsInRole(AppRoles.Owner) ? AppRoles.Owner
-            : AppRoles.Customer;
+        var role = User.IsInRole(AppRoles.Seller) ? AppRoles.Seller : AppRoles.Customer;
         return Ok(await _service.GetOrderAsync(orderId, userId, role, ct));
     }
 
@@ -129,10 +130,20 @@ public sealed class ShipmentsAndAfterSalesController : ControllerBase
     public async Task<ActionResult<ShipmentDto>> Dispatch(Guid shipmentId, [FromBody] DispatchShipmentRequest req, CancellationToken ct) =>
         Ok(await _service.DispatchShipmentAsync(shipmentId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, req, ct));
 
+    [HttpPost("shipments/{shipmentId:guid}/reconcile-dispatch")]
+    [Authorize(Policy = AppPolicies.SellerOnly)]
+    public async Task<ActionResult<ShipmentDto>> ReconcileUnknownDispatch(Guid shipmentId, CancellationToken ct) =>
+        Ok(await _service.ReconcileUnknownShipmentDispatchAsync(shipmentId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, ct));
+
     [HttpPost("shipments/{shipmentId:guid}/delivered")]
     [Authorize(Policy = AppPolicies.SellerOnly)]
-    public async Task<ActionResult<ShipmentDto>> MarkDelivered(Guid shipmentId, CancellationToken ct) =>
-        Ok(await _service.MarkShipmentDeliveredAsync(shipmentId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, ct));
+    public async Task<ActionResult<ShipmentDto>> MarkDelivered(Guid shipmentId, [FromQuery] string? evidenceReference, CancellationToken ct) =>
+        Ok(await _service.MarkShipmentDeliveredAsync(shipmentId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, evidenceReference, ct));
+
+    [HttpPost("shipments/{shipmentId:guid}/exception")]
+    [Authorize(Policy = AppPolicies.SellerOnly)]
+    public async Task<ActionResult<ShipmentDto>> ReportException(Guid shipmentId, [FromBody] ReportShipmentExceptionRequest req, CancellationToken ct) =>
+        Ok(await _service.ReportShipmentExceptionAsync(shipmentId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, req, ct));
 
     [HttpPost("shipments/{shipmentId:guid}/confirm-receipt")]
     [Authorize(Policy = AppPolicies.CustomerOnly)]
@@ -150,7 +161,7 @@ public sealed class ShipmentsAndAfterSalesController : ControllerBase
         Ok(await _service.RecordCodRemittanceAsync(shipmentId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, req, ct));
 
     [HttpPost("after-sales/cases")]
-    [Authorize]
+    [Authorize(Policy = AppPolicies.SellerOrCustomer)]
     [ProducesResponseType(typeof(AfterSalesCaseDto), StatusCodes.Status201Created)]
     public async Task<ActionResult<AfterSalesCaseDto>> OpenCase([FromBody] OpenAfterSalesCaseRequest req, CancellationToken ct)
     {
@@ -173,6 +184,21 @@ public sealed class ShipmentsAndAfterSalesController : ControllerBase
         var created = await _service.CreateAndExecuteRefundAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!, req, ct);
         return StatusCode(StatusCodes.Status201Created, created);
     }
+
+    [HttpPost("refunds/{refundId:guid}/approve")]
+    [Authorize(Policy = AppPolicies.SellerOnly)]
+    public async Task<ActionResult<RefundRecordDto>> ApprovePendingRefund(Guid refundId, CancellationToken ct) =>
+        Ok(await _service.ApprovePendingRefundAsync(refundId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, ct));
+
+    [HttpPost("refunds/{refundId:guid}/execution-failure")]
+    [Authorize(Policy = AppPolicies.SellerOnly)]
+    public async Task<ActionResult<RefundRecordDto>> ReportRefundFailure(Guid refundId, [FromBody] ReportRefundExecutionFailureRequest req, CancellationToken ct) =>
+        Ok(await _service.ReportRefundExecutionFailureAsync(refundId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, req, ct));
+
+    [HttpPost("refunds/{refundId:guid}/reconcile-not-executed")]
+    [Authorize(Policy = AppPolicies.SellerOnly)]
+    public async Task<ActionResult<RefundRecordDto>> ResolveUnknownRefund(Guid refundId, [FromBody] ResolveUnknownRefundRequest req, CancellationToken ct) =>
+        Ok(await _service.ResolveUnknownRefundAsync(refundId, User.FindFirstValue(ClaimTypes.NameIdentifier)!, req, ct));
 
     [HttpPost("refunds/{refundId:guid}/confirm-payout")]
     [Authorize(Policy = AppPolicies.SellerOnly)]

@@ -12,13 +12,23 @@ namespace Decorex.Api.Controllers;
 public sealed class OperationsController : ControllerBase
 {
     private readonly OperationalMaintenanceService _ops;
+    private readonly IHostEnvironment _env;
 
-    public OperationsController(OperationalMaintenanceService ops) => _ops = ops;
+    public OperationsController(OperationalMaintenanceService ops, IHostEnvironment env)
+    {
+        _ops = ops;
+        _env = env;
+    }
 
     [HttpGet("seller/action-center")]
     [Authorize(Policy = AppPolicies.SellerOnly)]
     public async Task<ActionResult<SellerActionCenterDto>> GetActionCenter(CancellationToken ct) =>
         Ok(await _ops.GetSellerActionCenterAsync(ct));
+
+    [HttpGet("seller/action-center/queue")]
+    [Authorize(Policy = AppPolicies.SellerOnly)]
+    public async Task<ActionResult<IReadOnlyList<Decorex.Api.Contracts.ActionCenterItemDto>>> GetActionCenterQueue(CancellationToken ct) =>
+        Ok(await _ops.GetSellerActionCenterQueueAsync(ct));
 
     [HttpGet("payments/unmatched")]
     [Authorize(Policy = AppPolicies.SellerOnly)]
@@ -40,10 +50,13 @@ public sealed class OperationsController : ControllerBase
         [FromQuery] string? yearMonth = null,
         CancellationToken ct = default)
     {
+        // Guard Q05 & closed-period overrides in Production (J05 / J11 / A-P1-4)
+        var safeDays = _env.IsProduction() ? Math.Max(7, autoCompleteDays) : Math.Max(0, autoCompleteDays);
+        var safeYearMonth = _env.IsProduction() ? null : yearMonth;
         var released = await _ops.ReleaseExpiredReservationsAsync(ct);
-        var autoCompleted = await _ops.AutoCompleteDeliveredOrdersAsync(autoCompleteDays, ct);
+        var autoCompleted = await _ops.AutoCompleteDeliveredOrdersAsync(safeDays, ct);
         var dispatched = await _ops.DispatchPendingOutboxMessagesAsync(ct);
-        var snapshots = await _ops.RecalculateMonthlyMembershipSnapshotsAsync(yearMonth, ct);
+        var snapshots = await _ops.RecalculateMonthlyMembershipSnapshotsAsync(safeYearMonth, ct);
         return Ok(new MaintenanceRunSummaryDto(released, autoCompleted, dispatched, snapshots));
     }
 }

@@ -108,75 +108,230 @@ public sealed class CheckoutPaymentShippingService
         return await GetCartAsync(customerId, ct);
     }
 
-    // --- Checkout Preview & Place Order ---
+    // --- Checkout Preview, Best-Combo Voucher Suggestion & Place Order ---
     public async Task<CheckoutPreviewResponse> PreviewCheckoutAsync(string customerId, CheckoutPreviewRequest req, CancellationToken ct)
     {
         var settings = await EnsureStoreReadyForCheckoutAsync(ct);
         var address = await LoadValidatedCustomerAddressAsync(customerId, req.AddressId, ct);
-        var (cart, customRequest, customQuote) = await LoadCheckoutSourcesAsync(customerId, req.AcceptedCustomRequestId, ct);
+        var (lines, _, customQuote, _) = await LoadCheckoutSourcesAsync(customerId, req.AcceptedCustomRequestId, req.SelectedCartItemIds, req.BuyNowItem, ct, req.AcceptedLargeQuantityRequestId, req.ExpectedLargeQuantityProposalVersion);
 
-        var subtotal = cart.Items.Sum(i => i.Variant.PriceVnd * i.Quantity) + (customQuote?.ItemPriceVnd ?? 0);
-        var (_, discountVnd) = await ValidateVoucherAsync(customerId, req.VoucherCode, subtotal, ct);
+        var catalogSubtotal = lines.Sum(i => i.UnitPriceVnd * i.Quantity);
+        var customSubtotal = customQuote?.ItemPriceVnd ?? 0;
+        var subtotal = catalogSubtotal + customSubtotal;
 
-        var totalWeight = cart.Items.Sum(i => (i.Variant.PackingProfile?.WeightGrams ?? 400) * i.Quantity) + (customQuote is not null ? 500 : 0);
+        var totalWeight = lines.Sum(i => (i.Variant.PackingProfile?.WeightGrams ?? 400) * i.Quantity) + (customQuote is not null ? 500 : 0);
         var shippingQuote = await _shippingProvider.GetQuoteAsync(new ShippingQuoteRequest(
             settings.PickupProvinceCode!, settings.PickupWardCode!, address.ProvinceCode, address.WardCode,
             Math.Max(200, totalWeight), 0), ct);
 
-        var shipmentGroups = req.DeliveryMode == DeliveryMode.Split && HasMixedFulfillment(cart, customQuote) ? 2 : 1;
-        var shippingFee = shippingQuote.FeeVnd * shipmentGroups;
-        if (customQuote is not null && cart.Items.Count == 0)
-        {
-            shippingFee = customQuote.EstimatedShippingVnd;
-        }
+        var shipmentGroups = req.DeliveryMode == DeliveryMode.Split && HasMixedFulfillment(lines, customQuote) ? 2 : 1;
+        var shippingFee = customQuote is not null && lines.Count == 0
+            ? customQuote.EstimatedShippingVnd
+            : shippingQuote.FeeVnd * shipmentGroups;
 
-        var total = subtotal - discountVnd + shippingFee;
-        var (immediateOnline, codBalance) = ComputePaymentSplit(settings, cart, customQuote, total, req.PreferCodForRemainingBalance);
+        var requestedCodes = CollectRequestedVoucherCodes(req.VoucherCode, req.VoucherCodes);
+        if (lines.Any(l => l.BulkAgreement is not null) && requestedCodes.Count > 0)
+            throw new DomainException("BULK_VOUCHER_NOT_AGREED", "A negotiated bulk price does not include additional voucher stacking.");
+        var (appliedVouchers, goodsDiscountVnd, shippingDiscountVnd) = await ValidateVoucherSetAsync(
+            customerId, requestedCodes, catalogSubtotal, customSubtotal, shippingFee, ct);
+
+        var netShipping = Math.Max(0, shippingFee - shippingDiscountVnd);
+        var total = subtotal - goodsDiscountVnd + netShipping;
+        var (immediateOnline, codBalance) = ComputePaymentSplit(settings, lines, customQuote, goodsDiscountVnd, total, req.PreferCodForRemainingBalance);
 
         return new CheckoutPreviewResponse(
-            subtotal, discountVnd, shippingFee, total, immediateOnline, codBalance,
+            subtotal, goodsDiscountVnd, netShipping, total, immediateOnline, codBalance,
             HasEstimatedCustomShipping: customQuote is not null,
-            shippingQuote.ProviderName, shippingQuote.IsSimulated, shippingQuote.ExpiresAtUtc);
+            shippingQuote.ProviderName, shippingQuote.IsSimulated, shippingQuote.ExpiresAtUtc,
+            shippingDiscountVnd, appliedVouchers.Select(v => v.Code).ToList());
+    }
+
+    public async Task<SuggestedVoucherComboDto> SuggestBestVouchersAsync(string customerId, CheckoutPreviewRequest req, CancellationToken ct)
+    {
+        var settings = await EnsureStoreReadyForCheckoutAsync(ct);
+        var address = await LoadValidatedCustomerAddressAsync(customerId, req.AddressId, ct);
+        var (lines, _, customQuote, _) = await LoadCheckoutSourcesAsync(customerId, req.AcceptedCustomRequestId, req.SelectedCartItemIds, req.BuyNowItem, ct, req.AcceptedLargeQuantityRequestId, req.ExpectedLargeQuantityProposalVersion);
+
+        var catalogSubtotal = lines.Sum(i => i.UnitPriceVnd * i.Quantity);
+        var customSubtotal = customQuote?.ItemPriceVnd ?? 0;
+        var totalWeight = lines.Sum(i => (i.Variant.PackingProfile?.WeightGrams ?? 400) * i.Quantity) + (customQuote is not null ? 500 : 0);
+        var shippingQuote = await _shippingProvider.GetQuoteAsync(new ShippingQuoteRequest(
+            settings.PickupProvinceCode!, settings.PickupWardCode!, address.ProvinceCode, address.WardCode,
+            Math.Max(200, totalWeight), 0), ct);
+        var shipmentGroups = req.DeliveryMode == DeliveryMode.Split && HasMixedFulfillment(lines, customQuote) ? 2 : 1;
+        var shippingFee = customQuote is not null && lines.Count == 0 ? customQuote.EstimatedShippingVnd : shippingQuote.FeeVnd * shipmentGroups;
+
+        if (lines.Any(l => l.BulkAgreement is not null)) return new SuggestedVoucherComboDto(Array.Empty<string>(), 0, 0, 0);
+        var now = DateTimeOffset.UtcNow;
+        var candidates = await _db.Vouchers
+            .Where(v => v.IsActive && v.StartsAtUtc <= now && v.ExpiresAtUtc >= now && v.UsedCount < v.UsageLimit
+                && (!v.IsPrivate || v.AssignedCustomerId == customerId))
+            .ToListAsync(ct);
+
+        var eligible = new List<Voucher>();
+        foreach (var v in candidates)
+        {
+            if (await IsVoucherIndividuallyEligibleAsync(customerId, v, catalogSubtotal, customSubtotal, ct))
+            {
+                eligible.Add(v);
+            }
+        }
+
+        // Partition by 3 groups (max 1 per group + null option) and evaluate all valid compatible combos
+        var gProd = eligible.Where(v => v.Group == VoucherGroup.ProductPromotion).Cast<Voucher?>().Prepend(null).ToList();
+        var gAcct = eligible.Where(v => v.Group == VoucherGroup.AccountBenefit).Cast<Voucher?>().Prepend(null).ToList();
+        var gShip = eligible.Where(v => v.Group == VoucherGroup.Shipping).Cast<Voucher?>().Prepend(null).ToList();
+
+        List<string> bestCodes = new();
+        long bestProdDisc = 0, bestShipDisc = 0, bestTotal = 0;
+
+        foreach (var vp in gProd)
+        foreach (var va in gAcct)
+        foreach (var vs in gShip)
+        {
+            var combo = new[] { vp, va, vs }.Where(x => x is not null).Select(x => x!).ToList();
+            if (combo.Count == 0 || !AreVouchersMutuallyCompatible(combo)) continue;
+
+            var (pDisc, sDisc) = ComputeVoucherSetDiscounts(combo, catalogSubtotal, customSubtotal, shippingFee);
+            var totalSavings = pDisc + sDisc;
+            if (totalSavings > bestTotal)
+            {
+                bestTotal = totalSavings;
+                bestProdDisc = pDisc;
+                bestShipDisc = sDisc;
+                bestCodes = combo.Select(x => x.Code).ToList();
+            }
+        }
+
+        return new SuggestedVoucherComboDto(bestCodes, bestProdDisc, bestShipDisc, bestTotal);
+    }
+
+    private static string CheckoutRequestFingerprint(PlaceOrderRequest req)
+    {
+        var json = JsonSerializer.Serialize(new { req.AddressId, req.DeliveryMode, req.PreferCodForRemainingBalance, req.AcceptedCustomRequestId,
+            req.AcceptedLargeQuantityRequestId, req.ExpectedLargeQuantityProposalVersion, CartItemIds = req.SelectedCartItemIds?.Distinct().OrderBy(id => id).ToArray(),
+            req.BuyNowItem, Codes = CollectRequestedVoucherCodes(req.VoucherCode, req.VoucherCodes).OrderBy(x => x, StringComparer.Ordinal).ToArray() });
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json)));
+    }
+
+    private static void VerifyCheckoutReplay(Order existing, string fingerprint)
+    {
+        if (existing.RequestFingerprint is not null && existing.RequestFingerprint != fingerprint)
+            throw new DomainException("IDEMPOTENCY_KEY_CONFLICT", "Checkout idempotency key was already used for a different request.", StatusCodes.Status409Conflict);
     }
 
     public async Task<OrderDetailDto> PlaceOrderAsync(string customerId, PlaceOrderRequest req, CancellationToken ct)
     {
+        var fingerprint = CheckoutRequestFingerprint(req);
+        if (!string.IsNullOrWhiteSpace(req.IdempotencyKey))
+        {
+            var existingOrder = await _db.Orders
+                .Include(o => o.Items).Include(o => o.Obligations).Include(o => o.Shipments)
+                .FirstOrDefaultAsync(o => o.CustomerId == customerId && o.IdempotencyKey == req.IdempotencyKey.Trim(), ct);
+            if (existingOrder is not null)
+            {
+                VerifyCheckoutReplay(existingOrder, fingerprint);
+                return ToOrderDto(existingOrder);
+            }
+        }
+
         var settings = await EnsureStoreReadyForCheckoutAsync(ct);
         var address = await LoadValidatedCustomerAddressAsync(customerId, req.AddressId, ct);
+        var originalSettingsVersion = settings.SettingsVersion;
+        var originalAddress = (address.ProvinceCode, address.WardCode, address.StreetLine);
         var province = await _db.LocalityProvinces.FindAsync(new object[] { address.ProvinceCode }, ct);
         var ward = await _db.LocalityWards.FindAsync(new object[] { address.WardCode }, ct);
+
+        // Wave 3B / A-P1-3: Compute preliminary shipping quote OUTSIDE broad DB lock (no external network I/O inside pg_advisory_xact_lock!)
+        var (preLines, _, preCustomQuote, _) = await LoadCheckoutSourcesAsync(
+            customerId, req.AcceptedCustomRequestId, req.SelectedCartItemIds, req.BuyNowItem, ct, req.AcceptedLargeQuantityRequestId, req.ExpectedLargeQuantityProposalVersion);
+        var preTotalWeight = preLines.Sum(i => (i.Variant.PackingProfile?.WeightGrams ?? 400) * i.Quantity) + (preCustomQuote is not null ? 500 : 0);
+        var shippingQuote = await _shippingProvider.GetQuoteAsync(new ShippingQuoteRequest(
+            settings.PickupProvinceCode!, settings.PickupWardCode!, address.ProvinceCode, address.WardCode,
+            Math.Max(200, preTotalWeight), 0), ct);
 
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
 
         // ADR-02 deterministic transaction-scoped PostgreSQL lock preventing concurrent stock/voucher overselling
         await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
 
-        var (cart, customRequest, customQuote) = await LoadCheckoutSourcesAsync(customerId, req.AcceptedCustomRequestId, ct);
-        var subtotal = cart.Items.Sum(i => i.Variant.PriceVnd * i.Quantity) + (customQuote?.ItemPriceVnd ?? 0);
-        var (voucher, discountVnd) = await ValidateVoucherAsync(customerId, req.VoucherCode, subtotal, ct);
+        // CRITICAL: Clear pre-lock ChangeTracker entities so EF Core reloads fresh committed stock/voucher/cart rows AFTER acquiring the lock!
+        _db.ChangeTracker.Clear();
+        if (!string.IsNullOrWhiteSpace(req.IdempotencyKey))
+        {
+            var concurrentOrder = await _db.Orders.Include(o => o.Items).Include(o => o.Obligations).Include(o => o.Shipments)
+                .FirstOrDefaultAsync(o => o.CustomerId == customerId && o.IdempotencyKey == req.IdempotencyKey.Trim(), ct);
+            if (concurrentOrder is not null)
+            {
+                VerifyCheckoutReplay(concurrentOrder, fingerprint);
+                await tx.CommitAsync(ct);
+                return ToOrderDto(concurrentOrder);
+            }
+        }
+        settings = await EnsureStoreReadyForCheckoutAsync(ct);
+        address = await LoadValidatedCustomerAddressAsync(customerId, req.AddressId, ct);
+        if (settings.SettingsVersion != originalSettingsVersion || originalAddress != (address.ProvinceCode, address.WardCode, address.StreetLine))
+            throw new DomainException("CHECKOUT_INPUT_CHANGED", "Store or delivery details changed while retrieving shipping quote; retry checkout.", StatusCodes.Status409Conflict);
 
-        var totalWeight = cart.Items.Sum(i => (i.Variant.PackingProfile?.WeightGrams ?? 400) * i.Quantity) + (customQuote is not null ? 500 : 0);
-        var shippingQuote = await _shippingProvider.GetQuoteAsync(new ShippingQuoteRequest(
-            settings.PickupProvinceCode!, settings.PickupWardCode!, address.ProvinceCode, address.WardCode,
-            Math.Max(200, totalWeight), 0), ct);
+        // Snapshot active published legal PolicyVersions at checkout (A-P1-3 / PRB-07 / CORE-09)
+        var publishedPolicies = await _db.PolicyDocuments
+            .Include(d => d.Versions)
+            .Where(d => d.PublishedVersionNumber > 0)
+            .Select(d => new
+            {
+                d.Slug,
+                RequiresReacceptance = d.Versions.Any(v => v.VersionNumber == d.PublishedVersionNumber && v.IsPublished && v.RequiresReacceptance),
+                VersionNumber = d.PublishedVersionNumber,
+                PolicyVersionId = d.Versions.Where(v => v.VersionNumber == d.PublishedVersionNumber && v.IsPublished).Select(v => (Guid?)v.Id).FirstOrDefault(),
+                ContentHashSha256 = d.Versions.Where(v => v.VersionNumber == d.PublishedVersionNumber && v.IsPublished).Select(v => v.ContentHashSha256).FirstOrDefault()
+            })
+            .ToListAsync(ct);
 
-        var isSplit = req.DeliveryMode == DeliveryMode.Split && HasMixedFulfillment(cart, customQuote);
-        var shippingFee = customQuote is not null && cart.Items.Count == 0
+        foreach (var policy in publishedPolicies.Where(p => p.RequiresReacceptance))
+        {
+            if (!policy.PolicyVersionId.HasValue || !await _db.PolicyAcceptanceRecords.AnyAsync(r => r.UserId == customerId && r.PolicyVersionId == policy.PolicyVersionId, ct))
+                throw new DomainException("POLICY_ACCEPTANCE_REQUIRED", $"Review and accept the effective policy '{policy.Slug}' before placing a new order.", StatusCodes.Status409Conflict);
+        }
+
+        // Revalidate checkout sources, prices, stock, and capacity AFTER acquiring DB lock!
+        var (lines, customRequest, customQuote, cartItemsToRemove) = await LoadCheckoutSourcesAsync(
+            customerId, req.AcceptedCustomRequestId, req.SelectedCartItemIds, req.BuyNowItem, ct, req.AcceptedLargeQuantityRequestId, req.ExpectedLargeQuantityProposalVersion);
+
+        var actualWeight = lines.Sum(line => (line.Variant.PackingProfile?.WeightGrams ?? 400) * line.Quantity) + (customQuote is not null ? 500 : 0);
+        if (actualWeight != preTotalWeight || shippingQuote.ExpiresAtUtc <= DateTimeOffset.UtcNow)
+            throw new DomainException("CHECKOUT_QUOTE_STALE", "Shipping quote no longer matches the order, refresh checkout.", StatusCodes.Status409Conflict);
+        var bulk = lines.SingleOrDefault(l => l.BulkAgreement is not null)?.BulkAgreement;
+        var catalogSubtotal = lines.Sum(i => i.UnitPriceVnd * i.Quantity);
+        var customSubtotal = customQuote?.ItemPriceVnd ?? 0;
+        var subtotal = catalogSubtotal + customSubtotal;
+
+        var isSplit = req.DeliveryMode == DeliveryMode.Split && HasMixedFulfillment(lines, customQuote);
+        var rawShippingFee = customQuote is not null && lines.Count == 0
             ? customQuote.EstimatedShippingVnd
             : shippingQuote.FeeVnd * (isSplit ? 2 : 1);
 
-        var total = subtotal - discountVnd + shippingFee;
-        var (immediateOnline, codBalance) = ComputePaymentSplit(settings, cart, customQuote, total, req.PreferCodForRemainingBalance);
+        var requestedCodes = CollectRequestedVoucherCodes(req.VoucherCode, req.VoucherCodes);
+        if (lines.Any(l => l.BulkAgreement is not null) && requestedCodes.Count > 0)
+            throw new DomainException("BULK_VOUCHER_NOT_AGREED", "A negotiated bulk price does not include additional voucher stacking.");
+        var (appliedVouchers, goodsDiscountVnd, shippingDiscountVnd) = await ValidateVoucherSetAsync(
+            customerId, requestedCodes, catalogSubtotal, customSubtotal, rawShippingFee, ct);
 
+        var shippingFee = Math.Max(0, rawShippingFee - shippingDiscountVnd);
+        var total = subtotal - goodsDiscountVnd + shippingFee;
+        var (immediateOnline, codBalance) = ComputePaymentSplit(settings, lines, customQuote, goodsDiscountVnd, total, req.PreferCodForRemainingBalance);
+
+        var holdMinutes = IdentityAndStoreService.FixedPaymentHoldMinutes;
         var orderNumber = $"ORD-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
         var order = new Order
         {
             OrderNumber = orderNumber,
             CustomerId = customerId,
+            RequestFingerprint = fingerprint,
+            LargeQuantityRequestId = bulk?.Id, LargeQuantityProposalVersion = bulk?.ProposalVersion, AgreedBulkLeadTimeDays = bulk?.ProposedLeadTimeDays,
             Status = immediateOnline > 0 ? OrderStatus.PendingPayment : OrderStatus.Confirmed,
             DeliveryMode = isSplit ? DeliveryMode.Split : DeliveryMode.Combined,
             HasCustomItems = customQuote is not null,
-            HasBackorderItems = cart.Items.Any(i => i.Variant.OnHandQty - i.Variant.ReservedQty < i.Quantity),
+            HasBackorderItems = lines.Any(i => i.Variant.AvailableQty < i.Quantity),
             RecipientName = address.RecipientName,
             RecipientPhone = address.PhoneNumber,
             ProvinceCode = address.ProvinceCode,
@@ -185,75 +340,119 @@ public sealed class CheckoutPaymentShippingService
             WardNameSnapshot = ward?.NameVi ?? address.WardCode,
             StreetLineSnapshot = address.StreetLine,
             SubtotalVnd = subtotal,
-            VoucherDiscountVnd = discountVnd,
-            AppliedVoucherCode = voucher?.Code,
+            VoucherDiscountVnd = goodsDiscountVnd,
+            ShippingVoucherDiscountVnd = shippingDiscountVnd,
+            AppliedVoucherCode = appliedVouchers.FirstOrDefault()?.Code,
+            AppliedVoucherCodesJson = appliedVouchers.Count == 0 ? null : JsonSerializer.Serialize(appliedVouchers.Select(v => v.Code)),
+            IdempotencyKey = string.IsNullOrWhiteSpace(req.IdempotencyKey) ? null : req.IdempotencyKey.Trim(),
             AgreedShippingFeeVnd = shippingFee,
             TotalAmountVnd = total,
             PolicySnapshotJson = JsonSerializer.Serialize(new
             {
                 settings.CodEnabled,
+                settings.CodAllowedForStocked,
+                settings.CodAllowedForMadeToOrder,
+                settings.CodAllowedForCustom,
                 settings.MaxCodAmountVnd,
+                settings.CatalogDepositMode,
+                settings.DefaultCatalogDepositPercent,
+                settings.DefaultCatalogDepositFixedVnd,
+                settings.MadeToOrderDepositMode,
                 settings.MadeToOrderDepositPercent,
+                settings.MadeToOrderDepositFixedVnd,
                 settings.CustomOrderDepositPercent,
-                settings.PaymentHoldMinutes
+                PaymentHoldMinutes = holdMinutes,
+                settings.SettingsVersion,
+                PublishedLegalPolicies = publishedPolicies
             })
         };
 
-        // Build order items + atomic stock/backorder reservation
+        // Build order items + atomic stock/backorder reservation (supports mixed stocked + backorder split on same SKU!)
         var rawLines = new List<(OrderItem Item, long RawLineTotal)>();
-        foreach (var ci in cart.Items.OrderBy(i => i.VariantId))
+        var immediateCommit = immediateOnline == 0;
+        var currentGlobalBackorders = await _db.ProductVariants.SumAsync(x => x.BackorderUsedQty, ct);
+        var pendingGlobalBackorders = 0;
+        foreach (var ci in lines.OrderBy(i => i.Variant.Id))
         {
             var v = ci.Variant;
-            var available = v.OnHandQty - v.ReservedQty;
-            var isBackorder = available < ci.Quantity;
+            var available = v.AvailableQty;
+            var stockedQty = Math.Min(available, ci.Quantity);
+            var backorderQty = ci.Quantity - stockedQty;
 
-            if (!isBackorder)
+            if (backorderQty > 0)
             {
-                v.ReservedQty += ci.Quantity;
-                _db.StockReservations.Add(new StockReservation
+                if (!v.AllowBackorder || (v.BackorderCapacityLimit - v.BackorderUsedQty) < backorderQty)
                 {
-                    OrderId = order.Id,
-                    VariantId = v.Id,
-                    Quantity = ci.Quantity,
-                    IsBackorderAllocation = false,
-                    ExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(settings.PaymentHoldMinutes)
-                });
-            }
-            else if (v.AllowBackorder && (v.BackorderCapacityLimit - v.BackorderUsedQty) >= ci.Quantity)
-            {
-                var currentGlobalBackorders = await _db.ProductVariants.SumAsync(x => x.BackorderUsedQty, ct);
-                if (settings.GlobalBackorderCapacityLimit > 0 && currentGlobalBackorders + ci.Quantity > settings.GlobalBackorderCapacityLimit)
+                    throw new DomainException("INSUFFICIENT_CAPACITY", $"Insufficient stock or backorder capacity for SKU {v.Sku}.");
+                }
+                if (settings.GlobalBackorderCapacityLimit > 0 && currentGlobalBackorders + pendingGlobalBackorders + backorderQty > settings.GlobalBackorderCapacityLimit)
                 {
                     throw new DomainException("GLOBAL_BACKORDER_CAPACITY_EXCEEDED",
                         $"Store global backorder capacity ({settings.GlobalBackorderCapacityLimit}) has been reached.");
                 }
+                pendingGlobalBackorders += backorderQty;
+            }
 
-                v.BackorderUsedQty += ci.Quantity;
+            if (stockedQty > 0)
+            {
+                if (immediateCommit)
+                {
+                    // Confirmed immediately (e.g., pure COD): move directly to CommittedQty; OnHandQty deducted ONLY at dispatch!
+                    v.CommittedQty += stockedQty;
+                }
+                else
+                {
+                    v.ReservedQty += stockedQty;
+                }
                 _db.StockReservations.Add(new StockReservation
                 {
                     OrderId = order.Id,
                     VariantId = v.Id,
-                    Quantity = ci.Quantity,
-                    IsBackorderAllocation = true,
-                    ExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(settings.PaymentHoldMinutes)
+                    Quantity = stockedQty,
+                    IsBackorderAllocation = false,
+                    IsCommitted = immediateCommit,
+                    ExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(holdMinutes)
+                });
+                _db.InventoryMovements.Add(new InventoryMovement
+                {
+                    VariantId = v.Id,
+                    MovementType = immediateCommit ? InventoryMovementType.Commit : InventoryMovementType.Reserve,
+                    QuantityDelta = -stockedQty,
+                    OnHandAfter = v.OnHandQty,
+                    ReservedAfter = v.ReservedQty,
+                    BackorderUsedAfter = v.BackorderUsedQty,
+                    ReferenceType = "Order",
+                    ReferenceId = order.OrderNumber,
+                    Reason = immediateCommit ? "Immediate COD order stock commit (physical stock deducted on dispatch)" : "Checkout stocked reservation",
+                    ActorUserId = customerId
                 });
             }
-            else
+
+            if (backorderQty > 0)
             {
-                throw new DomainException("INSUFFICIENT_CAPACITY", $"Insufficient stock or backorder capacity for SKU {v.Sku}.");
+                v.BackorderUsedQty += backorderQty;
+                _db.StockReservations.Add(new StockReservation
+                {
+                    OrderId = order.Id,
+                    VariantId = v.Id,
+                    Quantity = backorderQty,
+                    IsBackorderAllocation = true,
+                    IsCommitted = immediateCommit,
+                    ExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(holdMinutes)
+                });
             }
 
-            var lineTotal = v.PriceVnd * ci.Quantity;
+            var lineTotal = ci.UnitPriceVnd * ci.Quantity;
             rawLines.Add((new OrderItem
             {
                 OrderId = order.Id,
                 VariantId = v.Id,
                 SkuSnapshot = v.Sku,
                 ProductNameSnapshot = $"{v.Product.NameVi} - {v.NameVi}",
-                IsBackorder = isBackorder,
+                IsBackorder = backorderQty > 0,
                 IsCustom = false,
                 Quantity = ci.Quantity,
-                UnitPriceVnd = v.PriceVnd
+                UnitPriceVnd = ci.UnitPriceVnd
             }, lineTotal));
         }
 
@@ -275,8 +474,10 @@ public sealed class CheckoutPaymentShippingService
             customRequest.ConvertedOrderId = order.Id;
         }
 
+        if (bulk is not null) bulk.ConvertedOrderId = order.Id;
+
         // Largest-remainder integer VND voucher allocation
-        AllocateDiscountLargestRemainder(rawLines, discountVnd);
+        AllocateDiscountLargestRemainder(rawLines, goodsDiscountVnd);
         foreach (var (item, _) in rawLines) order.Items.Add(item);
 
         // Payment Obligations (separate fixed vs COD vs estimated custom shipping)
@@ -293,7 +494,7 @@ public sealed class CheckoutPaymentShippingService
                 IsEstimateOnly = false,
                 PaymentReference = payRef,
                 QrCodePayload = qr.QrCodePayload,
-                ExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(settings.PaymentHoldMinutes)
+                ExpiresAtUtc = DateTimeOffset.UtcNow.AddMinutes(holdMinutes)
             });
         }
 
@@ -343,7 +544,7 @@ public sealed class CheckoutPaymentShippingService
             });
         }
 
-        if (voucher is not null && discountVnd > 0)
+        foreach (var voucher in appliedVouchers)
         {
             voucher.UsedCount += 1;
             _db.VoucherRedemptions.Add(new VoucherRedemption
@@ -351,15 +552,17 @@ public sealed class CheckoutPaymentShippingService
                 VoucherId = voucher.Id,
                 OrderId = order.Id,
                 CustomerId = customerId,
-                DiscountAppliedVnd = discountVnd
+                DiscountAppliedVnd = voucher.Group == VoucherGroup.Shipping ? shippingDiscountVnd : goodsDiscountVnd
             });
         }
 
         _db.Orders.Add(order);
-        if (cart.Items.Count > 0)
+        if (cartItemsToRemove.Count > 0)
         {
-            _db.CartItems.RemoveRange(cart.Items);
+            _db.CartItems.RemoveRange(cartItemsToRemove);
         }
+
+        await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
 
         await _db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
@@ -369,6 +572,10 @@ public sealed class CheckoutPaymentShippingService
 
     public async Task<PagedResult<OrderDetailDto>> ListOrdersAsync(string userId, string role, OrderStatus? status, int page, int pageSize, CancellationToken ct)
     {
+        if (role != AppRoles.Seller && role != AppRoles.Customer)
+        {
+            throw new UnauthorizedAccessException("Private order lists are restricted to Seller or owning Customer (ADR-08).");
+        }
         var (p, ps) = PaginationHelper.Normalize(page, pageSize);
         var q = _db.Orders
             .Include(o => o.Items)
@@ -392,6 +599,10 @@ public sealed class CheckoutPaymentShippingService
 
     public async Task<OrderDetailDto> GetOrderAsync(Guid orderId, string userId, string role, CancellationToken ct)
     {
+        if (role != AppRoles.Seller && role != AppRoles.Customer)
+        {
+            throw new UnauthorizedAccessException("Private order details are restricted to Seller or owning Customer (ADR-08).");
+        }
         var order = await LoadOrderFullAsync(orderId, ct);
         if (role == AppRoles.Customer && order.CustomerId != userId)
         {
@@ -411,21 +622,61 @@ public sealed class CheckoutPaymentShippingService
             throw new DomainException("INVALID_WEBHOOK_SIGNATURE", "Webhook API key / signature verification failed.", StatusCodes.Status401Unauthorized);
         }
 
+        return await ProcessVerifiedTransferAsync(payload, ct);
+    }
+
+    // Internal trusted-provider entry; HTTP callers must pass webhook authentication first.
+    internal async Task<WebhookProcessingResult> ProcessVerifiedTransferAsync(SePayWebhookPayload payload, CancellationToken ct)
+    {
         if (!string.Equals(payload.TransferType, "in", StringComparison.OrdinalIgnoreCase))
         {
             return new WebhookProcessingResult(true, false, "IgnoredOutboundTransfer", null, 0);
         }
 
-        var existingEvent = await _db.WebhookEvents
-            .FirstOrDefaultAsync(w => w.ProviderName == _paymentProvider.ProviderName && w.ExternalEventId == payload.Id, ct);
-        if (existingEvent is not null)
+        if (payload.TransferAmount <= 0)
         {
-            return new WebhookProcessingResult(true, DuplicateIgnored: true, "DuplicateIgnored", null, 0);
+            throw new DomainException("INVALID_TRANSFER_AMOUNT", "Transfer amount must be greater than 0 VND.");
         }
 
         try
         {
             await using var tx = await _db.Database.BeginTransactionAsync(ct);
+
+            // Acquire global stock/obligation lock FIRST so webhook never races with ReleaseExpiredReservationsAsync or PlaceOrderAsync (X16)!
+            await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+
+            // Recheck under the same stock/obligation lock; concurrent conflicting retries must not be acknowledged as duplicates.
+            var existingEvent = await _db.WebhookEvents.AsNoTracking().SingleOrDefaultAsync(w =>
+                w.ProviderName == _paymentProvider.ProviderName && w.ExternalEventId == payload.Id, ct);
+            if (existingEvent is not null)
+            {
+                var original = JsonSerializer.Deserialize<SePayWebhookPayload>(existingEvent.PayloadJson,
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                bool conflict = original is null || original.TransferAmount != payload.TransferAmount ||
+                    !string.Equals(original.Content.Trim(), payload.Content.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(original.TransferType, payload.TransferType, StringComparison.OrdinalIgnoreCase) ||
+                    (!string.IsNullOrWhiteSpace(original.AccountNumber) && !string.IsNullOrWhiteSpace(payload.AccountNumber) &&
+                     !string.Equals(original.AccountNumber.Trim(), payload.AccountNumber.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (conflict)
+                {
+                    _db.AuditEvents.Add(new AuditEvent
+                    {
+                        ActorUserId = "system:sepay-webhook", ActorRole = "System", EntityType = "PaymentTransaction",
+                        EntityId = payload.Id, Action = "ConflictingProviderTransaction",
+                        DetailsJson = JsonSerializer.Serialize(new { ProviderName = _paymentProvider.ProviderName,
+                            ExistingAmountVnd = original?.TransferAmount, IncomingAmountVnd = payload.TransferAmount })
+                    });
+                    await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N14", $"{existingEvent.Id}:conflict",
+                        "WebhookEvent", existingEvent.Id.ToString(), "/seller/payments/unmatched", "Giao dịch cần đối soát",
+                        "Conflicting payment requires reconciliation", CommerceNotifications.EmailMode.None, ct);
+                    await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
+                    await _db.SaveChangesAsync(ct);
+                    await tx.CommitAsync(ct);
+                    throw new DomainException("CONFLICTING_TRANSACTION_PAYLOAD", "Provider transaction has conflicting economic identity; original preserved.", StatusCodes.Status409Conflict);
+                }
+                await tx.CommitAsync(ct);
+                return new WebhookProcessingResult(true, true, "DuplicateIgnored", null, 0);
+            }
 
             _db.WebhookEvents.Add(new WebhookEvent
             {
@@ -434,18 +685,217 @@ public sealed class CheckoutPaymentShippingService
                 PayloadJson = JsonSerializer.Serialize(payload),
                 Processed = true
             });
+            await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
             await _db.SaveChangesAsync(ct);
 
-            // Match payment reference inside transfer content
-            var obligation = await _db.PaymentObligations
+            // Match payment reference inside transfer content (active obligations first, then O-S03 late-expired obligations!)
+            var activeObligations = await _db.PaymentObligations
                 .Where(ob => ob.Status == ObligationStatus.Pending || ob.Status == ObligationStatus.PartiallyPaid)
                 .ToListAsync(ct);
 
-            var matched = obligation.FirstOrDefault(ob =>
+            var matched = activeObligations.FirstOrDefault(ob =>
                 payload.Content.Contains(ob.PaymentReference, StringComparison.OrdinalIgnoreCase));
 
             if (matched is null)
             {
+                // O-S03 Late-Payment Expiry Race: check if transfer matches an EXPIRED obligation
+                var expiredObligations = await _db.PaymentObligations
+                    .Where(ob => ob.Status == ObligationStatus.Expired)
+                    .ToListAsync(ct);
+                var lateExpired = expiredObligations.FirstOrDefault(ob =>
+                    payload.Content.Contains(ob.PaymentReference, StringComparison.OrdinalIgnoreCase));
+
+                if (lateExpired is not null)
+                {
+                    var lateOrder = await LoadOrderFullAsync(lateExpired.OrderId, ct);
+                    var settings = await _db.StoreSettings.FirstAsync(ct);
+                    var lateRemaining = Math.Max(0, lateExpired.AmountVnd - lateExpired.PaidAmountVnd);
+
+                    var releasedReservations = await _db.StockReservations
+                        .Where(r => r.OrderId == lateOrder.Id && r.IsReleased)
+                        .ToListAsync(ct);
+
+                    // Wave 3A / Spec §G / S-A03: O-S03 auto-revival requires:
+                    // 1. Trustworthy normalized effective transfer timestamp strictly BEFORE hold expiry (< deadlineUtc, half-open)
+                    // 2. EXACT full qualifying intent amount (== lateRemaining, NEVER partial or overpayment!)
+                    // 3. Order is still Cancelled and ALL original stock, capacity, and voucher entitlements re-acquired atomically
+                    var effectiveTransferUtc = _paymentProvider.NormalizeEffectiveTransferTimeUtc(payload.TransactionDate);
+                    DateTimeOffset? holdDeadlineUtc = releasedReservations.Count > 0
+                        ? releasedReservations.Min(r => r.ExpiresAtUtc)
+                        : null;
+                    var isTimelyTransfer = effectiveTransferUtc.HasValue &&
+                        holdDeadlineUtc.HasValue &&
+                        effectiveTransferUtc.Value >= lateExpired.CreatedAtUtc && effectiveTransferUtc.Value < holdDeadlineUtc.Value;
+
+                    var canReacquire = isTimelyTransfer &&
+                        lateRemaining > 0 &&
+                        payload.TransferAmount == lateRemaining &&
+                        lateOrder.Status == OrderStatus.Cancelled && !lateOrder.LargeQuantityRequestId.HasValue;
+
+                    var reacquirePlan = new List<(StockReservation Res, ProductVariant Variant)>();
+                    var currentGlobalBackorders = await _db.ProductVariants.SumAsync(x => x.BackorderUsedQty, ct);
+                    var pendingGlobalBackorders = 0;
+                    if (canReacquire)
+                    {
+                        foreach (var r in releasedReservations)
+                        {
+                            var v = await _db.ProductVariants.FindAsync(new object[] { r.VariantId }, ct);
+                            if (v is null || !v.IsActive) { canReacquire = false; break; }
+                            if (r.IsBackorderAllocation)
+                            {
+                                if (!v.AllowBackorder || (v.BackorderCapacityLimit - v.BackorderUsedQty) < r.Quantity)
+                                { canReacquire = false; break; }
+                                if (settings.GlobalBackorderCapacityLimit > 0 && currentGlobalBackorders + pendingGlobalBackorders + r.Quantity > settings.GlobalBackorderCapacityLimit)
+                                { canReacquire = false; break; }
+                                pendingGlobalBackorders += r.Quantity;
+                            }
+                            else
+                            {
+                                if (v.AvailableQty < r.Quantity) { canReacquire = false; break; }
+                            }
+                            reacquirePlan.Add((r, v));
+                        }
+                    }
+
+                    // A-P1-5 / X02: Re-validate & re-acquire original voucher entitlements atomically under the same lock!
+                    var vouchersToReacquire = new List<Voucher>();
+                    if (canReacquire)
+                    {
+                        var appliedCodes = new List<string>();
+                        if (!string.IsNullOrWhiteSpace(lateOrder.AppliedVoucherCodesJson))
+                        {
+                            appliedCodes = JsonSerializer.Deserialize<List<string>>(lateOrder.AppliedVoucherCodesJson) ?? new List<string>();
+                        }
+                        else if (!string.IsNullOrWhiteSpace(lateOrder.AppliedVoucherCode))
+                        {
+                            appliedCodes.Add(lateOrder.AppliedVoucherCode);
+                        }
+
+                        var nowUtc = DateTimeOffset.UtcNow;
+                        foreach (var code in appliedCodes.Distinct(StringComparer.OrdinalIgnoreCase))
+                        {
+                            var vch = await _db.Vouchers.FirstOrDefaultAsync(x => x.Code == code, ct);
+                            if (vch is null || !vch.IsActive || nowUtc < vch.StartsAtUtc || nowUtc > vch.ExpiresAtUtc)
+                            { canReacquire = false; break; }
+
+                            var alreadyRedeemedForOrder = await _db.VoucherRedemptions.AnyAsync(
+                                vr => vr.VoucherId == vch.Id && vr.OrderId == lateOrder.Id, ct);
+                            if (!alreadyRedeemedForOrder)
+                            {
+                                if (vch.UsedCount >= vch.UsageLimit)
+                                { canReacquire = false; break; }
+                                var custUses = await _db.VoucherRedemptions.CountAsync(
+                                    vr => vr.VoucherId == vch.Id && vr.CustomerId == lateOrder.CustomerId, ct);
+                                if (custUses >= vch.PerCustomerLimit)
+                                { canReacquire = false; break; }
+                                vouchersToReacquire.Add(vch);
+                            }
+                        }
+                    }
+
+                    if (canReacquire)
+                    {
+                        foreach (var vch in vouchersToReacquire)
+                        {
+                            vch.UsedCount += 1;
+                            _db.VoucherRedemptions.Add(new VoucherRedemption
+                            {
+                                VoucherId = vch.Id,
+                                OrderId = lateOrder.Id,
+                                CustomerId = lateOrder.CustomerId
+                            });
+                        }
+
+                        // Atomic re-acquisition succeeded! Commit stock & confirm order
+                        foreach (var (r, v) in reacquirePlan)
+                        {
+                            r.IsReleased = false;
+                            r.IsCommitted = true;
+                            if (r.IsBackorderAllocation) v.BackorderUsedQty += r.Quantity;
+                            else v.CommittedQty += r.Quantity;
+                            _db.InventoryMovements.Add(new InventoryMovement
+                            {
+                                VariantId = v.Id,
+                                MovementType = InventoryMovementType.Commit,
+                                QuantityDelta = -r.Quantity,
+                                OnHandAfter = v.OnHandQty,
+                                ReservedAfter = v.ReservedQty,
+                                BackorderUsedAfter = v.BackorderUsedQty,
+                                ReferenceType = "Order",
+                                ReferenceId = lateOrder.OrderNumber,
+                                Reason = "O-S03 late payment atomic re-acquisition commit",
+                                ActorUserId = "system:sepay-webhook"
+                            });
+                        }
+
+                        var lateAlloc = Math.Min(payload.TransferAmount, lateRemaining);
+                        var lateTx = new PaymentTransaction
+                        {
+                            OrderId = lateOrder.Id,
+                            ProviderName = _paymentProvider.ProviderName,
+                            ProviderTransactionId = payload.Id,
+                            PaymentReference = lateExpired.PaymentReference,
+                            AmountVnd = payload.TransferAmount,
+                            Status = PaymentTransactionStatus.Verified,
+                            IsSimulated = _paymentProvider.IsSimulated,
+                            RawPayloadJson = JsonSerializer.Serialize(payload)
+                        };
+                        _db.PaymentTransactions.Add(lateTx);
+                        _db.PaymentAllocations.Add(new PaymentAllocation
+                        {
+                            PaymentTransactionId = lateTx.Id,
+                            PaymentObligationId = lateExpired.Id,
+                            AllocatedAmountVnd = lateAlloc
+                        });
+                        lateExpired.PaidAmountVnd += lateAlloc;
+                        lateExpired.Status = ObligationStatus.Paid;
+                        lateOrder.PaidAmountVnd += lateAlloc; // Strictly allocated amount only!
+                        lateOrder.Status = OrderStatus.Confirmed;
+                        lateOrder.UpdatedAtUtc = DateTimeOffset.UtcNow;
+
+                        var lateExcess = payload.TransferAmount - lateAlloc;
+                        if (lateExcess > 0)
+                        {
+                            _db.PaymentTransactions.Add(new PaymentTransaction
+                            {
+                                OrderId = lateOrder.Id,
+                                ProviderName = _paymentProvider.ProviderName,
+                                ProviderTransactionId = $"derived:{lateTx.Id:N}",
+                                ParentPaymentTransactionId = lateTx.Id,
+                                PaymentReference = $"EXCESS:{lateExpired.PaymentReference}",
+                                AmountVnd = lateExcess,
+                                Status = PaymentTransactionStatus.Unmatched,
+                                IsSimulated = _paymentProvider.IsSimulated,
+                                RawPayloadJson = JsonSerializer.Serialize(new { OriginalTxId = payload.Id, ExcessVnd = lateExcess })
+                            });
+                        }
+
+                        await StagePaymentNoticeAsync(lateOrder, lateTx.Id.ToString(), "N12", "Thanh toán đã xác minh", "Payment verified", ct);
+                        await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
+                        await _db.SaveChangesAsync(ct);
+                        await tx.CommitAsync(ct);
+                        return new WebhookProcessingResult(true, false, "LatePaymentReacquiredAndConfirmed", lateOrder.Id, lateAlloc);
+                    }
+
+                    // Stock/capacity lost or partial late payment -> preserve full funds as Unmatched for Seller Action Center (never lose money or revive oversold order!)
+                    _db.PaymentTransactions.Add(new PaymentTransaction
+                    {
+                        OrderId = lateOrder.Id,
+                        ProviderName = _paymentProvider.ProviderName,
+                        ProviderTransactionId = payload.Id,
+                        PaymentReference = $"LATE_EXPIRED:{lateExpired.PaymentReference}",
+                        AmountVnd = payload.TransferAmount,
+                        Status = PaymentTransactionStatus.Unmatched,
+                        IsSimulated = _paymentProvider.IsSimulated,
+                        RawPayloadJson = JsonSerializer.Serialize(payload)
+                    });
+                    await StagePaymentNoticeAsync(lateOrder, $"{_paymentProvider.ProviderName}:{payload.Id}", "N13", "Thanh toán quá hạn cần đối soát", "Late payment requires reconciliation", ct);
+                    await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
+                    await _db.SaveChangesAsync(ct);
+                    await tx.CommitAsync(ct);
+                    return new WebhookProcessingResult(true, false, "LatePaymentPreservedForActionCenter", lateOrder.Id, 0);
+                }
+
                 // Preserve unmatched incoming funds for Seller reconciliation (NEVER discard)
                 _db.PaymentTransactions.Add(new PaymentTransaction
                 {
@@ -458,12 +908,32 @@ public sealed class CheckoutPaymentShippingService
                     IsSimulated = _paymentProvider.IsSimulated,
                     RawPayloadJson = JsonSerializer.Serialize(payload)
                 });
+                await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N14", $"{_paymentProvider.ProviderName}:{payload.Id}",
+                    "PaymentTransaction", payload.Id, "/seller/payments/unmatched", "Giao dịch chưa khớp", "Unmatched payment received", CommerceNotifications.EmailMode.None, ct);
+                await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
                 await _db.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
                 return new WebhookProcessingResult(true, false, "PreservedAsUnmatched", null, 0);
             }
 
             var order = await LoadOrderFullAsync(matched.OrderId, ct);
+            if (matched.ExpiresAtUtc.HasValue && matched.ExpiresAtUtc <= DateTimeOffset.UtcNow)
+            {
+                var effective = _paymentProvider.NormalizeEffectiveTransferTimeUtc(payload.TransactionDate);
+                var exactTimely = effective.HasValue && effective >= matched.CreatedAtUtc && effective < matched.ExpiresAtUtc &&
+                    payload.TransferAmount == matched.AmountVnd - matched.PaidAmountVnd;
+                if (!exactTimely)
+                {
+                    var late = new PaymentTransaction { OrderId = order.Id, ProviderName = _paymentProvider.ProviderName,
+                        ProviderTransactionId = payload.Id, PaymentReference = $"LATE_EXPIRED:{matched.PaymentReference}", AmountVnd = payload.TransferAmount,
+                        Status = PaymentTransactionStatus.Unmatched, IsSimulated = _paymentProvider.IsSimulated, RawPayloadJson = JsonSerializer.Serialize(payload) };
+                    _db.PaymentTransactions.Add(late);
+                    await StagePaymentNoticeAsync(order, late.Id.ToString(), "N13", "Thanh toán quá hạn cần đối soát", "Late payment requires reconciliation", ct);
+                    await _db.SaveChangesAsync(ct);
+                    await tx.CommitAsync(ct);
+                    return new WebhookProcessingResult(true, false, "LatePaymentPreservedForActionCenter", order.Id, 0);
+                }
+            }
             var paymentTx = new PaymentTransaction
             {
                 OrderId = order.Id,
@@ -479,6 +949,7 @@ public sealed class CheckoutPaymentShippingService
 
             var remainingOnObligation = Math.Max(0, matched.AmountVnd - matched.PaidAmountVnd);
             var alloc = Math.Min(payload.TransferAmount, remainingOnObligation);
+            var excess = payload.TransferAmount - alloc;
 
             _db.PaymentAllocations.Add(new PaymentAllocation
             {
@@ -489,7 +960,25 @@ public sealed class CheckoutPaymentShippingService
 
             matched.PaidAmountVnd += alloc;
             matched.Status = matched.PaidAmountVnd >= matched.AmountVnd ? ObligationStatus.Paid : ObligationStatus.PartiallyPaid;
-            order.PaidAmountVnd += payload.TransferAmount;
+            // Financial invariant: increment order.PaidAmountVnd ONLY by allocated amount (never corrupt with unallocated overpay!)
+            order.PaidAmountVnd += alloc;
+
+            if (excess > 0)
+            {
+                // Preserve unallocated overpayment for Seller Action Center reconciliation/refund
+                _db.PaymentTransactions.Add(new PaymentTransaction
+                {
+                    OrderId = order.Id,
+                    ProviderName = _paymentProvider.ProviderName,
+                    ProviderTransactionId = $"derived:{paymentTx.Id:N}",
+                    ParentPaymentTransactionId = paymentTx.Id,
+                    PaymentReference = $"EXCESS:{matched.PaymentReference}",
+                    AmountVnd = excess,
+                    Status = PaymentTransactionStatus.Unmatched,
+                    IsSimulated = _paymentProvider.IsSimulated,
+                    RawPayloadJson = JsonSerializer.Serialize(new { OriginalTxId = payload.Id, ExcessVnd = excess })
+                });
+            }
 
             if (order.Status == OrderStatus.PendingPayment && matched.Status == ObligationStatus.Paid)
             {
@@ -503,27 +992,54 @@ public sealed class CheckoutPaymentShippingService
                         var variant = await _db.ProductVariants.FindAsync(new object[] { r.VariantId }, ct);
                         if (variant is not null)
                         {
+                            // Canonical invariant: Confirmation moves Hold -> Committed Unshipped; physical OnHandQty is deducted ONLY on dispatch!
                             variant.ReservedQty = Math.Max(0, variant.ReservedQty - r.Quantity);
-                            variant.OnHandQty = Math.Max(0, variant.OnHandQty - r.Quantity);
+                            variant.CommittedQty += r.Quantity;
+                            _db.InventoryMovements.Add(new InventoryMovement
+                            {
+                                VariantId = variant.Id,
+                                MovementType = InventoryMovementType.Commit,
+                                QuantityDelta = 0,
+                                OnHandAfter = variant.OnHandQty,
+                                ReservedAfter = variant.ReservedQty,
+                                BackorderUsedAfter = variant.BackorderUsedQty,
+                                ReferenceType = "Order",
+                                ReferenceId = order.OrderNumber,
+                                Reason = "Payment verified: hold promoted to committed unshipped",
+                                ActorUserId = "system:sepay-webhook"
+                            });
                         }
                     }
                 }
             }
             order.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
+            await StagePaymentNoticeAsync(order, paymentTx.Id.ToString(), "N12", "Thanh toán đã xác minh", "Payment verified", ct);
+            if (matched.Status == ObligationStatus.PartiallyPaid || excess > 0)
+                await StagePaymentNoticeAsync(order, paymentTx.Id.ToString(), "N13", "Thanh toán cần đối soát", "Payment requires reconciliation", ct);
+            await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
             await _db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
 
             await _hub.Clients.Group($"user:{order.CustomerId}").SendAsync("OrderStatusChanged", new { order.Id, order.OrderNumber, order.Status }, ct);
             return new WebhookProcessingResult(true, false, matched.Status.ToString(), order.Id, alloc);
         }
-        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException pgEx && pgEx.SqlState == "23505")
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException pgEx && pgEx.SqlState == "23505" && pgEx.ConstraintName == "IX_WebhookEvents_ProviderName_ExternalEventId")
         {
             return new WebhookProcessingResult(true, DuplicateIgnored: true, "DuplicateIgnored", null, 0);
         }
     }
 
     // --- Q04 Custom Shipping Adjustment (Requires Customer Approval) ---
+    private async Task StagePaymentNoticeAsync(Order order, string eventId, string family, string vi, string en, CancellationToken ct)
+    {
+        await CommerceNotifications.ToAccountAsync(_db, order.CustomerId, AppRoles.Customer, family, eventId,
+            "Order", order.Id.ToString(), $"/account/orders/{order.Id}", vi, en,
+            family == "N12" ? CommerceNotifications.EmailMode.Essential : CommerceNotifications.EmailMode.None, ct);
+        await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, family, eventId,
+            "Order", order.Id.ToString(), $"/seller/orders/{order.Id}", vi, en, CommerceNotifications.EmailMode.None, ct);
+    }
+
     public async Task<PaymentObligationDto> ProposeCustomShippingAdjustmentAsync(Guid orderId, string sellerId, ProposeCustomShippingAdjustmentRequest req, CancellationToken ct)
     {
         var order = await LoadOrderFullAsync(orderId, ct);
@@ -533,9 +1049,61 @@ public sealed class CheckoutPaymentShippingService
         }
 
         var delta = req.NewShippingFeeVnd - order.AgreedShippingFeeVnd;
-        if (delta <= 0)
+        if (delta == 0)
         {
-            throw new DomainException("INVALID_ADJUSTMENT", "Use shipping adjustment only when custom packed shipping increases above estimate.");
+            throw new DomainException("INVALID_ADJUSTMENT", "New shipping fee equals the current agreed shipping fee.");
+        }
+
+        // P0 #3: Legitimate custom shipping DECREASE -> reduce agreed fee & unpaid obligations or create pending RefundRecord!
+        if (delta < 0)
+        {
+            var absDelta = Math.Abs(delta);
+            order.AgreedShippingFeeVnd = Math.Max(0, order.AgreedShippingFeeVnd - absDelta);
+            order.TotalAmountVnd = Math.Max(0, order.TotalAmountVnd - absDelta);
+            long rem = absDelta;
+            foreach (var unpaidOb in order.Obligations
+                .Where(o => o.Status is ObligationStatus.Pending or ObligationStatus.PartiallyPaid)
+                .OrderByDescending(o => o.CreatedAtUtc))
+            {
+                if (rem <= 0) break;
+                var unpaid = Math.Max(0, unpaidOb.AmountVnd - unpaidOb.PaidAmountVnd);
+                var red = Math.Min(unpaid, rem);
+                if (red > 0)
+                {
+                    unpaidOb.AmountVnd -= red;
+                    if (unpaidOb.PaidAmountVnd >= unpaidOb.AmountVnd) unpaidOb.Status = ObligationStatus.Paid;
+                    rem -= red;
+                }
+            }
+            if (rem > 0 && order.PaidAmountVnd > order.RefundedAmountVnd)
+            {
+                _db.RefundRecords.Add(new RefundRecord
+                {
+                    OrderId = order.Id,
+                    IdempotencyKey = $"custom-ship-dec:{order.Id:N}:{order.Obligations.Count + 1}",
+                    AmountVnd = Math.Min(rem, order.PaidAmountVnd - order.RefundedAmountVnd),
+                    Status = RefundStatus.PendingApproval,
+                    ExecutionMode = "Manual"
+                });
+            }
+
+            var creditOb = new PaymentObligation
+            {
+                OrderId = order.Id,
+                Type = ObligationType.ShippingAdjustment,
+                Status = ObligationStatus.Paid,
+                RevisionNumber = order.Obligations.Count + 1,
+                AmountVnd = delta,
+                PaidAmountVnd = delta,
+                IsEstimateOnly = false,
+                PaymentReference = $"ADJDEC{order.OrderNumber.Replace("-", "")}R{order.Obligations.Count + 1}"
+            };
+            _db.PaymentObligations.Add(creditOb);
+            order.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            await CommerceNotifications.ToAccountAsync(_db, order.CustomerId, AppRoles.Customer, "N22", creditOb.Id.ToString(),
+                "ShippingAdjustment", creditOb.Id.ToString(), $"/account/orders/{order.Id}", "Phí giao hàng đã giảm", "Shipping fee reduced", CommerceNotifications.EmailMode.Optional, ct);
+            await _db.SaveChangesAsync(ct);
+            return ToObligationDto(creditOb);
         }
 
         var ob = new PaymentObligation
@@ -549,6 +1117,8 @@ public sealed class CheckoutPaymentShippingService
             PaymentReference = $"ADJ{order.OrderNumber.Replace("-", "")}R{order.Obligations.Count + 1}"
         };
         _db.PaymentObligations.Add(ob);
+        await CommerceNotifications.ToAccountAsync(_db, order.CustomerId, AppRoles.Customer, "N22", ob.Id.ToString(),
+            "ShippingAdjustment", ob.Id.ToString(), $"/account/orders/{order.Id}", "Đề xuất điều chỉnh phí giao hàng", "Shipping fee adjustment proposed", CommerceNotifications.EmailMode.Optional, ct);
         await _db.SaveChangesAsync(ct);
         return ToObligationDto(ob);
     }
@@ -573,95 +1143,498 @@ public sealed class CheckoutPaymentShippingService
         ob.QrCodePayload = qr.QrCodePayload;
         order.AgreedShippingFeeVnd += ob.AmountVnd;
         order.TotalAmountVnd += ob.AmountVnd;
+        await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N22", $"{ob.Id}:approved",
+            "ShippingAdjustment", ob.Id.ToString(), $"/seller/orders/{order.Id}", "Khách hàng đã duyệt phí giao hàng", "Customer approved shipping adjustment", CommerceNotifications.EmailMode.None, ct);
         await _db.SaveChangesAsync(ct);
         return ToObligationDto(ob);
     }
 
-    // --- Shipping Dispatch (GHN / Manual), Q08 Variance, Delivery & COD ---
+    // --- Shipping Dispatch (GHN / Manual), Durable Parcel Intent, Reconcile, Q08 Variance, Delivery & COD ---
     public async Task<ShipmentDto> DispatchShipmentAsync(Guid shipmentId, string sellerId, DispatchShipmentRequest req, CancellationToken ct)
     {
-        var shipment = await _db.Shipments.Include(s => s.Events).FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
+        var shipmentRef = await _db.Shipments.AsNoTracking().FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
             ?? throw new KeyNotFoundException("Shipment not found.");
-        var order = await LoadOrderFullAsync(shipment.OrderId, ct);
-        var settings = await _db.StoreSettings.FirstAsync(ct);
 
-        if (order.Obligations.Any(o => o.Type == ObligationType.ShippingAdjustment && o.Status == ObligationStatus.AwaitingCustomerApproval))
+        string? parcelRef = null;
+        ShippingQuoteRequest? ghnQuoteReq = null;
+
+        // PHASE 1 (Short locked DB transaction): validate guards & persist durable parcel-level dispatch intent BEFORE external side effect!
+        await using (var tx = await _db.Database.BeginTransactionAsync(ct))
         {
-            throw new DomainException("PENDING_SHIPPING_APPROVAL", "Cannot dispatch shipment while a Q04 custom shipping adjustment awaits customer approval.");
+            await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+            await AcquireOrderLockAsync(shipmentRef.OrderId, ct);
+
+            var shipment = await _db.Shipments.Include(s => s.Events).FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
+                ?? throw new KeyNotFoundException("Shipment not found.");
+            var order = await LoadOrderFullAsync(shipment.OrderId, ct);
+            var settings = await _db.StoreSettings.FirstAsync(ct);
+
+            if (order.Obligations.Any(o => o.Type == ObligationType.ShippingAdjustment && o.Status == ObligationStatus.AwaitingCustomerApproval))
+            {
+                throw new DomainException("PENDING_SHIPPING_APPROVAL", "Cannot dispatch shipment while a Q04 custom shipping adjustment awaits customer approval.");
+            }
+            if (order.Status is OrderStatus.PendingPayment or OrderStatus.Cancelled)
+            {
+                throw new DomainException("ORDER_NOT_READY_FOR_DISPATCH", $"Cannot dispatch shipment while order status is {order.Status}.");
+            }
+            if (shipment.Status is ShipmentStatus.Dispatched or ShipmentStatus.Delivered)
+            {
+                throw new DomainException("SHIPMENT_ALREADY_DISPATCHED", "Shipment has already been dispatched.");
+            }
+            if (shipment.DispatchIntentState is DispatchIntentState.PendingExternal or DispatchIntentState.UnknownExternal)
+            {
+                throw new DomainException("DISPATCH_PENDING_RECONCILE",
+                    "Dispatch is already pending or has an unknown external carrier result. Reconcile via POST /shipments/{id}/reconcile-dispatch before retrying.",
+                    StatusCodes.Status409Conflict);
+            }
+
+            // B05 / CORE-08: Custom items require customer-approved FinishedProductProof before dispatch!
+            if (order.HasCustomItems)
+            {
+                var isWave1StockedOnly = order.DeliveryMode == DeliveryMode.Split &&
+                    shipment.ShipmentGroupLabel.Contains("Stocked", StringComparison.OrdinalIgnoreCase);
+                if (!isWave1StockedOnly)
+                {
+                    var customReqIds = order.Items.Where(i => i.CustomRequestId.HasValue).Select(i => i.CustomRequestId!.Value).Distinct().ToList();
+                    if (customReqIds.Count > 0)
+                    {
+                        var unapproved = await _db.CustomDesignRequests.AnyAsync(
+                            r => customReqIds.Contains(r.Id) && r.Status != CustomRequestStatus.ProofApproved, ct);
+                        if (unapproved)
+                        {
+                            throw new DomainException("CUSTOM_PROOF_APPROVAL_REQUIRED",
+                                "Custom order cannot be dispatched until the customer approves the finished product proof (B05).",
+                                StatusCodes.Status409Conflict);
+                        }
+                    }
+                }
+            }
+
+            var shipmentReservations = await LoadShipmentCommittedReservationsAsync(order, shipment, ct);
+            var shipmentHasCatalogItems = ShipmentHasCatalogItems(order, shipment);
+            if (shipmentHasCatalogItems && shipmentReservations.Count == 0)
+            {
+                throw new DomainException("MISSING_STOCK_ALLOCATION",
+                    "Cannot dispatch shipment because committed stock allocations are missing or were released.",
+                    StatusCodes.Status409Conflict);
+            }
+
+            if (req.CarrierMode == CarrierMode.ManualAlternate && !settings.ManualAlternateCarrierEnabled)
+            {
+                throw new PrerequisiteMissingException(
+                    "Manual alternate carrier is disabled in store settings (O04).",
+                    new[] { "ManualAlternateCarrierEnabled" },
+                    "/seller/settings");
+            }
+
+            // Assign stable unique per-parcel reference (NEVER share order.OrderNumber across split parcels!)
+            if (string.IsNullOrWhiteSpace(shipment.ClientParcelReference))
+            {
+                shipment.ClientParcelReference = $"{order.OrderNumber}-P{shipment.Id.ToString("N")[..8].ToUpperInvariant()}";
+            }
+            parcelRef = shipment.ClientParcelReference;
+
+            if (req.CarrierMode == CarrierMode.ManualAlternate)
+            {
+                if (string.IsNullOrWhiteSpace(req.ManualTrackingCode))
+                {
+                    throw new DomainException("TRACKING_REQUIRED", "Manual tracking code is required.");
+                }
+                if (shipment.ManualQuoteProposedAtUtc.HasValue && !shipment.ManualQuoteCustomerApproved)
+                {
+                    throw new DomainException("MANUAL_QUOTE_NOT_APPROVED", "Cannot dispatch via manual carrier while customer consent is pending.", StatusCodes.Status409Conflict);
+                }
+                var resolvedFee = req.ActualCarrierFeeVnd ?? shipment.ManualQuoteFeeVnd ?? shipment.AgreedCustomerFeeVnd;
+                if (resolvedFee <= 0)
+                {
+                    throw new DomainException("INVALID_SHIPPING_FEE", "Manual carrier dispatch requires a positive carrier fee (no fake zero fee).");
+                }
+
+                shipment.CarrierMode = CarrierMode.ManualAlternate;
+                shipment.CarrierName = string.IsNullOrWhiteSpace(req.ManualCarrierName) ? (shipment.ManualQuoteCarrierName ?? "ManualCarrier") : req.ManualCarrierName.Trim();
+                shipment.TrackingCode = req.ManualTrackingCode.Trim();
+                shipment.ActualCarrierFeeVnd = resolvedFee;
+                shipment.DispatchIntentState = DispatchIntentState.Confirmed;
+                shipment.DispatchAttemptCount += 1;
+                shipment.DispatchInitiatedAtUtc = DateTimeOffset.UtcNow;
+
+                await ApplyDispatchedStateAndDeductStockAsync(order, shipment, shipmentReservations, sellerId, ct);
+                await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
+                await _db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+                return ToShipmentDto(shipment);
+            }
+
+            // GHN path: compute packed weight & destination, persist PendingExternal intent, then RELEASE lock before external HTTP!
+            var variantIds = order.Items.Where(i => i.VariantId.HasValue).Select(i => i.VariantId!.Value).Distinct().ToList();
+            var profileWeights = await _db.ProductVariants
+                .Include(v => v.PackingProfile)
+                .Where(v => variantIds.Contains(v.Id))
+                .ToDictionaryAsync(v => v.Id, v => v.PackingProfile?.WeightGrams ?? 400, ct);
+            var actualWeightGrams = order.Items.Sum(i =>
+                i.VariantId.HasValue
+                    ? profileWeights.GetValueOrDefault(i.VariantId.Value, 400) * i.Quantity
+                    : 500 * i.Quantity);
+
+            var destProvince = shipment.OverrideProvinceCode ?? order.ProvinceCode;
+            var destWard = shipment.OverrideWardCode ?? order.WardCode;
+
+            ghnQuoteReq = new ShippingQuoteRequest(
+                settings.PickupProvinceCode!, settings.PickupWardCode!, destProvince, destWard,
+                Math.Max(200, actualWeightGrams), shipment.CodExpectedVnd);
+
+            shipment.CarrierMode = CarrierMode.Ghn;
+            shipment.DispatchIntentState = DispatchIntentState.PendingExternal;
+            shipment.DispatchAttemptCount += 1;
+            shipment.DispatchInitiatedAtUtc = DateTimeOffset.UtcNow;
+            shipment.LastExternalError = null;
+
+            await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
+
+            await _db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
         }
-        if (order.Status is OrderStatus.PendingPayment or OrderStatus.Cancelled)
+
+        // PHASE 2 (OUTSIDE DB lock): call external carrier using unique per-parcel ClientParcelReference
+        DispatchShipmentResult dispatchResult;
+        try
         {
-            throw new DomainException("ORDER_NOT_READY_FOR_DISPATCH", $"Cannot dispatch shipment while order status is {order.Status}.");
+            dispatchResult = await _shippingProvider.CreateShipmentAsync(parcelRef!, ghnQuoteReq!, ct);
         }
+        catch (Exception ex)
+        {
+            // Uncertain external effect: mark UnknownExternal (stock stays committed, duplicate dispatch blocked, reconcile required!)
+            var failedShipment = await _db.Shipments.FirstOrDefaultAsync(s => s.Id == shipmentId, ct);
+            if (failedShipment is not null && failedShipment.DispatchIntentState == DispatchIntentState.PendingExternal)
+            {
+                failedShipment.DispatchIntentState = DispatchIntentState.UnknownExternal;
+                failedShipment.LastExternalError = ex.Message.Length > 300 ? ex.Message[..300] : ex.Message;
+                _db.AuditEvents.Add(new AuditEvent
+                {
+                    ActorUserId = sellerId,
+                    ActorRole = AppRoles.Seller,
+                    EntityType = "Shipment",
+                    EntityId = shipmentId.ToString(),
+                    Action = "DispatchExternalOutcomeUnknown",
+                    DetailsJson = JsonSerializer.Serialize(new { ParcelReference = parcelRef, ErrorType = ex.GetType().Name })
+                });
+                await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
+                await _db.SaveChangesAsync(ct);
+            }
+            if (ex is ExternalProviderException) throw;
+            throw new ExternalProviderException(_shippingProvider.ProviderName, "Carrier dispatch outcome unknown; reconcile before retrying.");
+        }
+
+        // PHASE 3 (Short locked DB transaction): finalize confirmed dispatch & deduct physical stock ONCE
+        return await FinalizeConfirmedGhnDispatchLockedAsync(shipmentId, sellerId, dispatchResult, req.ActualCarrierFeeVnd, ct);
+    }
+
+    public async Task<ShipmentDto> ReconcileUnknownShipmentDispatchAsync(Guid shipmentId, string sellerId, CancellationToken ct)
+    {
+        var snapshot = await _db.Shipments.AsNoTracking().FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
+            ?? throw new KeyNotFoundException("Shipment not found.");
+
+        if (snapshot.Status is ShipmentStatus.Dispatched or ShipmentStatus.Delivered)
+        {
+            var existing = await _db.Shipments.Include(s => s.Events).FirstAsync(s => s.Id == shipmentId, ct);
+            return ToShipmentDto(existing);
+        }
+
+        if (snapshot.DispatchIntentState is not (DispatchIntentState.PendingExternal or DispatchIntentState.UnknownExternal) ||
+            string.IsNullOrWhiteSpace(snapshot.ClientParcelReference))
+        {
+            throw new DomainException("NO_PENDING_DISPATCH_TO_RECONCILE",
+                "Shipment does not have a pending or unknown external dispatch intent to reconcile.",
+                StatusCodes.Status409Conflict);
+        }
+
+        // Query external carrier OUTSIDE DB lock using stable unique per-parcel reference
+        var externalFound = await _shippingProvider.LookupShipmentByReferenceAsync(snapshot.ClientParcelReference, ct);
+        if (externalFound is not null)
+        {
+            return await FinalizeConfirmedGhnDispatchLockedAsync(shipmentId, sellerId, externalFound, actualCarrierFeeOverride: null, ct);
+        }
+
+        // Carrier confirmed parcel was NOT created -> reset intent safely to None so Seller may retry
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await AcquireOrderLockAsync(snapshot.OrderId, ct);
+        var shipment = await _db.Shipments.Include(s => s.Events).FirstAsync(s => s.Id == shipmentId, ct);
+        if (shipment.Status is not (ShipmentStatus.Dispatched or ShipmentStatus.Delivered))
+        {
+            shipment.DispatchIntentState = DispatchIntentState.None;
+            shipment.LastExternalError = "Carrier lookup confirmed parcel absent; safe to retry dispatch.";
+            _db.AuditEvents.Add(new AuditEvent
+            {
+                ActorUserId = sellerId,
+                ActorRole = AppRoles.Seller,
+                EntityType = "Shipment",
+                EntityId = shipmentId.ToString(),
+                Action = "ReconcileDispatchConfirmedAbsent",
+                DetailsJson = JsonSerializer.Serialize(new { shipment.ClientParcelReference })
+            });
+            await _db.SaveChangesAsync(ct);
+        }
+        await tx.CommitAsync(ct);
+        return ToShipmentDto(shipment);
+    }
+
+    internal async Task<bool> TryReconcileObservedDispatchAsync(Guid shipmentId, CancellationToken ct)
+    {
+        var shipment = await _db.Shipments.AsNoTracking().SingleAsync(s => s.Id == shipmentId, ct);
+        if (shipment.DispatchIntentState is not (DispatchIntentState.PendingExternal or DispatchIntentState.UnknownExternal) ||
+            string.IsNullOrWhiteSpace(shipment.ClientParcelReference)) return false;
+        var observed = await _shippingProvider.LookupShipmentByReferenceAsync(shipment.ClientParcelReference, ct);
+        if (observed is null) return false; // Worker never infers that an ambiguous/pending creation is safe to repeat.
+        await FinalizeConfirmedGhnDispatchLockedAsync(shipmentId, "system:j04-carrier-reconciliation", observed, null, ct);
+        return true;
+    }
+
+    internal async Task<bool> ProcessObservedCarrierStatusAsync(ObservedCarrierStatus observed, CancellationToken ct)
+    {
+        if (!_shippingProvider.IsSimulated) throw new InvalidOperationException("Unverified carrier status source.");
+        var reference = await _db.Shipments.AsNoTracking().SingleOrDefaultAsync(s => s.CarrierMode == CarrierMode.Ghn && s.TrackingCode == observed.TrackingCode, ct);
+        if (reference is null) return false;
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        await AcquireOrderLockAsync(reference.OrderId, ct);
+        var provider = _shippingProvider.ProviderName;
+        if (await _db.WebhookEvents.AnyAsync(w => w.ProviderName == provider && w.ExternalEventId == observed.Id, ct)) return false;
+        var order = await LoadOrderFullAsync(reference.OrderId, ct);
+        var shipment = order.Shipments.Single(s => s.Id == reference.Id);
+        var previous = shipment.Status;
+        bool valid = shipment.DispatchIntentState == DispatchIntentState.Confirmed && observed.OccurredAtUtc >= shipment.DispatchedAtUtc &&
+            ((previous == ShipmentStatus.Dispatched && observed.Status is ShipmentStatus.InTransit or ShipmentStatus.Delivered or ShipmentStatus.DeliveryFailed or ShipmentStatus.Returned) ||
+             (previous == ShipmentStatus.InTransit && observed.Status is ShipmentStatus.Delivered or ShipmentStatus.DeliveryFailed or ShipmentStatus.Returned) ||
+             (previous == ShipmentStatus.DeliveryFailed && observed.Status == ShipmentStatus.Returned));
+        _db.WebhookEvents.Add(new WebhookEvent { ProviderName = provider, ExternalEventId = observed.Id, PayloadJson = JsonSerializer.Serialize(observed) });
+        if (valid)
+        {
+            shipment.Status = observed.Status;
+            _db.ShipmentEvents.Add(new ShipmentEvent { ShipmentId = shipment.Id, StatusCode = observed.Status.ToString(), Description = "Verified carrier observation (simulation)", OccurredAtUtc = observed.OccurredAtUtc });
+            if (observed.Status == ShipmentStatus.Delivered)
+            {
+                shipment.DeliveredAtUtc = observed.OccurredAtUtc;
+                if (order.Shipments.All(s => s.Status == ShipmentStatus.Delivered) && order.Status != OrderStatus.Completed)
+                { order.Status = OrderStatus.Delivered; order.UpdatedAtUtc = DateTimeOffset.UtcNow; }
+            }
+            if (observed.Status is ShipmentStatus.DeliveryFailed or ShipmentStatus.Returned)
+            {
+                await CommerceNotifications.ToAccountAsync(_db, order.CustomerId, AppRoles.Customer, "N25", observed.Id, "Shipment", shipment.Id.ToString(), $"/account/orders/{order.Id}?shipment={shipment.Id}", "Kiện hàng cần xử lý", "Shipment requires attention", CommerceNotifications.EmailMode.None, ct);
+                await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N25", observed.Id, "Shipment", shipment.Id.ToString(), $"/seller/orders/{order.Id}?shipment={shipment.Id}", "Kiện hàng cần xử lý", "Shipment requires attention", CommerceNotifications.EmailMode.None, ct);
+            }
+        }
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return true;
+    }
+
+    private async Task<ShipmentDto> FinalizeConfirmedGhnDispatchLockedAsync(
+        Guid shipmentId, string sellerId, DispatchShipmentResult dispatch, long? actualCarrierFeeOverride, CancellationToken ct)
+    {
+        var shipmentRef = await _db.Shipments.AsNoTracking().FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
+            ?? throw new KeyNotFoundException("Shipment not found.");
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        await AcquireOrderLockAsync(shipmentRef.OrderId, ct);
+
+        var shipment = await _db.Shipments.Include(s => s.Events).FirstAsync(s => s.Id == shipmentId, ct);
         if (shipment.Status is ShipmentStatus.Dispatched or ShipmentStatus.Delivered)
         {
-            throw new DomainException("SHIPMENT_ALREADY_DISPATCHED", "Shipment has already been dispatched.");
+            await tx.CommitAsync(ct);
+            return ToShipmentDto(shipment);
         }
 
-        if (req.CarrierMode == CarrierMode.ManualAlternate && !settings.ManualAlternateCarrierEnabled)
-        {
-            throw new PrerequisiteMissingException(
-                "Manual alternate carrier is disabled in store settings (O04).",
-                new[] { "ManualAlternateCarrierEnabled" },
-                "/seller/settings");
-        }
+        var order = await LoadOrderFullAsync(shipment.OrderId, ct);
+        var shipmentReservations = await LoadShipmentCommittedReservationsAsync(order, shipment, ct);
 
-        if (req.CarrierMode == CarrierMode.Ghn)
-        {
-            var dispatch = await _shippingProvider.CreateShipmentAsync(order.OrderNumber, new ShippingQuoteRequest(
-                settings.PickupProvinceCode!, settings.PickupWardCode!, order.ProvinceCode, order.WardCode, 500, shipment.CodExpectedVnd), ct);
-            shipment.CarrierMode = CarrierMode.Ghn;
-            shipment.CarrierName = dispatch.ProviderName;
-            shipment.TrackingCode = dispatch.TrackingCode;
-            shipment.ActualCarrierFeeVnd = req.ActualCarrierFeeVnd ?? dispatch.ActualCarrierFeeVnd;
-        }
-        else
-        {
-            if (string.IsNullOrWhiteSpace(req.ManualTrackingCode))
-            {
-                throw new DomainException("TRACKING_REQUIRED", "Manual tracking code is required.");
-            }
-            shipment.CarrierMode = CarrierMode.ManualAlternate;
-            shipment.CarrierName = string.IsNullOrWhiteSpace(req.ManualCarrierName) ? "ManualCarrier" : req.ManualCarrierName.Trim();
-            shipment.TrackingCode = req.ManualTrackingCode.Trim();
-            shipment.ActualCarrierFeeVnd = req.ActualCarrierFeeVnd ?? shipment.AgreedCustomerFeeVnd;
-        }
+        shipment.CarrierMode = CarrierMode.Ghn;
+        shipment.CarrierName = dispatch.ProviderName;
+        shipment.TrackingCode = dispatch.TrackingCode;
+        shipment.ActualCarrierFeeVnd = actualCarrierFeeOverride ?? dispatch.ActualCarrierFeeVnd;
+        shipment.DispatchIntentState = DispatchIntentState.Confirmed;
+        shipment.LastExternalError = null;
 
+        await ApplyDispatchedStateAndDeductStockAsync(order, shipment, shipmentReservations, sellerId, ct);
+        await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return ToShipmentDto(shipment);
+    }
+
+    private async Task<List<StockReservation>> LoadShipmentCommittedReservationsAsync(Order order, Shipment shipment, CancellationToken ct)
+    {
+        var committedUndispatched = await _db.StockReservations
+            .Where(r => r.OrderId == order.Id && r.IsCommitted && !r.IsDispatched && !r.IsReleased)
+            .ToListAsync(ct);
+        return committedUndispatched.Where(r =>
+        {
+            if (order.DeliveryMode != DeliveryMode.Split) return true;
+            var isWave1 = shipment.ShipmentGroupLabel.Contains("Stocked", StringComparison.OrdinalIgnoreCase);
+            return isWave1 ? !r.IsBackorderAllocation : r.IsBackorderAllocation;
+        }).ToList();
+    }
+
+    private static bool ShipmentHasCatalogItems(Order order, Shipment shipment) =>
+        order.DeliveryMode != DeliveryMode.Split
+            ? order.Items.Any(i => i.VariantId.HasValue)
+            : (shipment.ShipmentGroupLabel.Contains("Stocked", StringComparison.OrdinalIgnoreCase)
+                ? order.Items.Any(i => i.VariantId.HasValue && !i.IsBackorder)
+                : order.Items.Any(i => i.VariantId.HasValue && i.IsBackorder));
+
+    private async Task ApplyDispatchedStateAndDeductStockAsync(
+        Order order, Shipment shipment, List<StockReservation> shipmentReservations, string sellerId, CancellationToken ct)
+    {
         // Q08: Seller bears ordinary shipping-cost variance; agreed customer shipping charge stays fixed!
         shipment.SellerVarianceVnd = (shipment.ActualCarrierFeeVnd ?? shipment.AgreedCustomerFeeVnd) - shipment.AgreedCustomerFeeVnd;
         shipment.Status = ShipmentStatus.Dispatched;
         shipment.DispatchedAtUtc = DateTimeOffset.UtcNow;
         _db.ShipmentEvents.Add(new ShipmentEvent { ShipmentId = shipment.Id, StatusCode = "DISPATCHED", Description = $"Dispatched via {shipment.CarrierName} ({shipment.TrackingCode})" });
 
+        await CommerceNotifications.ToAccountAsync(_db, order.CustomerId, AppRoles.Customer, "N24", $"{shipment.Id}:dispatch",
+            "Shipment", shipment.Id.ToString(), $"/account/orders/{order.Id}?shipment={shipment.Id}",
+            "Kiện hàng đã được gửi đi", "Parcel dispatched", CommerceNotifications.EmailMode.Optional, ct);
+
+        // Canonical physical stock & backorder capacity deduction at DISPATCH ONLY (each committed reservation deducted exactly once!)
+        foreach (var r in shipmentReservations)
+        {
+            r.IsDispatched = true;
+            var variant = await _db.ProductVariants.FindAsync(new object[] { r.VariantId }, ct);
+            if (variant is null) continue;
+
+            if (r.IsBackorderAllocation)
+            {
+                variant.BackorderUsedQty = Math.Max(0, variant.BackorderUsedQty - r.Quantity);
+                _db.InventoryMovements.Add(new InventoryMovement
+                {
+                    VariantId = variant.Id,
+                    MovementType = InventoryMovementType.Dispatch,
+                    QuantityDelta = -r.Quantity,
+                    OnHandAfter = variant.OnHandQty,
+                    ReservedAfter = variant.ReservedQty,
+                    BackorderUsedAfter = variant.BackorderUsedQty,
+                    ReferenceType = "Shipment",
+                    ReferenceId = shipment.TrackingCode ?? shipment.Id.ToString(),
+                    Reason = $"Backorder dispatch & capacity release for order {order.OrderNumber}",
+                    ActorUserId = sellerId
+                });
+            }
+            else
+            {
+                variant.CommittedQty = Math.Max(0, variant.CommittedQty - r.Quantity);
+                variant.OnHandQty = Math.Max(0, variant.OnHandQty - r.Quantity);
+                _db.InventoryMovements.Add(new InventoryMovement
+                {
+                    VariantId = variant.Id,
+                    MovementType = InventoryMovementType.Dispatch,
+                    QuantityDelta = -r.Quantity,
+                    OnHandAfter = variant.OnHandQty,
+                    ReservedAfter = variant.ReservedQty,
+                    BackorderUsedAfter = variant.BackorderUsedQty,
+                    ReferenceType = "Shipment",
+                    ReferenceId = shipment.TrackingCode ?? shipment.Id.ToString(),
+                    Reason = $"Physical dispatch of order {order.OrderNumber}",
+                    ActorUserId = sellerId
+                });
+            }
+        }
+
         order.Status = order.Shipments.All(s => s.Status == ShipmentStatus.Dispatched || s.Status == ShipmentStatus.Delivered)
             ? OrderStatus.Shipped
             : OrderStatus.PartiallyShipped;
         order.UpdatedAtUtc = DateTimeOffset.UtcNow;
-
-        await _db.SaveChangesAsync(ct);
-        return ToShipmentDto(shipment);
     }
 
-    public async Task<ShipmentDto> MarkShipmentDeliveredAsync(Guid shipmentId, string sellerId, CancellationToken ct)
+    public async Task<ShipmentDto> MarkShipmentDeliveredAsync(Guid shipmentId, string sellerId, string? evidenceReference, CancellationToken ct)
     {
+        var shipmentRef = await _db.Shipments.AsNoTracking().FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
+            ?? throw new KeyNotFoundException("Shipment not found.");
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await AcquireOrderLockAsync(shipmentRef.OrderId, ct);
+
         var shipment = await _db.Shipments.Include(s => s.Events).FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
             ?? throw new KeyNotFoundException("Shipment not found.");
         var order = await LoadOrderFullAsync(shipment.OrderId, ct);
 
+        if (order.Status is OrderStatus.Cancelled or OrderStatus.PendingPayment)
+        {
+            throw new DomainException("INVALID_ORDER_STATE", $"Cannot mark shipment delivered while order is {order.Status}.", StatusCodes.Status409Conflict);
+        }
+
+        if (shipment.Status == ShipmentStatus.Delivered)
+        {
+            await tx.CommitAsync(ct);
+            return ToShipmentDto(shipment);
+        }
+
+        if (shipment.Status is not (ShipmentStatus.Dispatched or ShipmentStatus.InTransit))
+        {
+            throw new DomainException("INVALID_SHIPMENT_TRANSITION",
+                $"Only Dispatched or InTransit shipments can be marked Delivered (current: {shipment.Status}).",
+                StatusCodes.Status409Conflict);
+        }
+
+        if (shipment.CarrierMode == CarrierMode.Ghn && !_shippingProvider.IsSimulated)
+            throw new DomainException("VERIFIED_CARRIER_EVENT_REQUIRED", "Live carrier delivery must be verified from the provider.", StatusCodes.Status409Conflict);
+        if (shipment.CarrierMode == CarrierMode.ManualAlternate && string.IsNullOrWhiteSpace(evidenceReference))
+            throw new DomainException("SELLER_DELIVERY_EVIDENCE_REQUIRED", "Manual carrier delivery requires Seller evidence.", StatusCodes.Status409Conflict);
+        if (!string.IsNullOrWhiteSpace(evidenceReference))
+            _db.AuditEvents.Add(new AuditEvent { ActorUserId = sellerId, ActorRole = AppRoles.Seller, EntityType = "Shipment", EntityId = shipment.Id.ToString(), Action = "SellerDeliveryEvidence", DetailsJson = JsonSerializer.Serialize(new { EvidenceReference = evidenceReference.Trim() }) });
+        var now = DateTimeOffset.UtcNow;
         shipment.Status = ShipmentStatus.Delivered;
-        shipment.DeliveredAtUtc = DateTimeOffset.UtcNow;
+        shipment.DeliveredAtUtc = now;
         _db.ShipmentEvents.Add(new ShipmentEvent { ShipmentId = shipment.Id, StatusCode = "DELIVERED", Description = "Marked delivered." });
-        if (order.Shipments.All(s => s.Status == ShipmentStatus.Delivered))
+        if (order.Shipments.All(s => s.Status == ShipmentStatus.Delivered) && order.Status != OrderStatus.Completed)
         {
             order.Status = OrderStatus.Delivered;
+            order.UpdatedAtUtc = now;
         }
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return ToShipmentDto(shipment);
+    }
+
+    public async Task<ShipmentDto> ReportShipmentExceptionAsync(Guid shipmentId, string sellerId, ReportShipmentExceptionRequest req, CancellationToken ct)
+    {
+        if (req.Status is not (ShipmentStatus.DeliveryFailed or ShipmentStatus.Returned) || string.IsNullOrWhiteSpace(req.EvidenceReference) || string.IsNullOrWhiteSpace(req.Reason))
+            throw new DomainException("INVALID_SHIPMENT_EXCEPTION", "A failed or returned shipment requires evidence and reason.");
+        var reference = await _db.Shipments.AsNoTracking().SingleOrDefaultAsync(s => s.Id == shipmentId, ct) ?? throw new KeyNotFoundException("Shipment not found.");
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        await AcquireOrderLockAsync(reference.OrderId, ct);
+        var shipment = await _db.Shipments.Include(s => s.Events).SingleAsync(s => s.Id == shipmentId, ct);
+        var order = await LoadOrderFullAsync(shipment.OrderId, ct);
+        if (shipment.CarrierMode == CarrierMode.Ghn && !_shippingProvider.IsSimulated)
+            throw new DomainException("VERIFIED_CARRIER_EVENT_REQUIRED", "Live carrier status must be reconciled through verified provider evidence.", StatusCodes.Status409Conflict);
+        if (shipment.Status == req.Status) return ToShipmentDto(shipment);
+        if (shipment.DispatchIntentState != DispatchIntentState.Confirmed || shipment.Status is not (ShipmentStatus.Dispatched or ShipmentStatus.InTransit or ShipmentStatus.DeliveryFailed))
+            throw new DomainException("INVALID_SHIPMENT_TRANSITION", "Only confirmed handed-off parcels may be marked failed/returned.", StatusCodes.Status409Conflict);
+        if (shipment.Status == ShipmentStatus.DeliveryFailed && req.Status != ShipmentStatus.Returned)
+            throw new DomainException("INVALID_SHIPMENT_TRANSITION", "Failed shipment can only be marked returned here.", StatusCodes.Status409Conflict);
+        var ev = new ShipmentEvent { ShipmentId = shipment.Id, StatusCode = req.Status.ToString(), Description = "Carrier exception evidence recorded." };
+        _db.ShipmentEvents.Add(ev);
+        shipment.Status = req.Status;
+        _db.AuditEvents.Add(new AuditEvent { ActorUserId = sellerId, ActorRole = AppRoles.Seller, EntityType = "Shipment", EntityId = shipment.Id.ToString(), Action = "ShipmentException",
+            DetailsJson = JsonSerializer.Serialize(new { req.Status, req.EvidenceReference, req.Reason }) });
+        await CommerceNotifications.ToAccountAsync(_db, order.CustomerId, AppRoles.Customer, "N25", ev.Id.ToString(), "Shipment", shipment.Id.ToString(),
+            $"/account/orders/{order.Id}?shipment={shipment.Id}", "Kiện hàng cần xử lý", "Shipment requires attention", CommerceNotifications.EmailMode.None, ct);
+        await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N25", ev.Id.ToString(), "Shipment", shipment.Id.ToString(),
+            $"/seller/orders/{order.Id}?shipment={shipment.Id}", "Kiện hàng cần xử lý", "Shipment requires attention", CommerceNotifications.EmailMode.None, ct);
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return ToShipmentDto(shipment);
     }
 
     public async Task<ShipmentDto> CustomerConfirmReceiptAsync(Guid shipmentId, string customerId, CancellationToken ct)
     {
-        var shipment = await _db.Shipments.FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
+        var shipmentRef = await _db.Shipments.AsNoTracking().FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
+            ?? throw new KeyNotFoundException("Shipment not found.");
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await AcquireOrderLockAsync(shipmentRef.OrderId, ct);
+
+        var shipment = await _db.Shipments.Include(s => s.Events).FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
             ?? throw new KeyNotFoundException("Shipment not found.");
         var order = await LoadOrderFullAsync(shipment.OrderId, ct);
         if (order.CustomerId != customerId)
@@ -669,28 +1642,122 @@ public sealed class CheckoutPaymentShippingService
             throw new UnauthorizedAccessException("Cannot confirm receipt for another customer's order.");
         }
 
-        shipment.CustomerConfirmedReceipt = true;
-        if (shipment.Status == ShipmentStatus.Dispatched) shipment.Status = ShipmentStatus.Delivered;
-        if (order.Shipments.All(s => s.CustomerConfirmedReceipt))
+        if (order.Status is OrderStatus.Cancelled or OrderStatus.PendingPayment)
         {
-            order.Status = OrderStatus.Completed;
+            throw new DomainException("INVALID_ORDER_STATE", $"Cannot confirm receipt while order is {order.Status}.", StatusCodes.Status409Conflict);
         }
+
+        if (shipment.Status is ShipmentStatus.PendingDispatch or ShipmentStatus.DeliveryFailed or ShipmentStatus.Returned)
+        {
+            throw new DomainException("SHIPMENT_NOT_DELIVERED",
+                $"Cannot confirm receipt when shipment status is {shipment.Status}. Shipment must be Dispatched or Delivered.",
+                StatusCodes.Status409Conflict);
+        }
+
+        if (shipment.Status != ShipmentStatus.Delivered && (shipment.CarrierMode == CarrierMode.ManualAlternate || !_shippingProvider.IsSimulated))
+            throw new DomainException("SELLER_DELIVERY_EVIDENCE_REQUIRED", "Carrier/Seller delivery evidence must be recorded before customer confirmation.", StatusCodes.Status409Conflict);
+        var now = DateTimeOffset.UtcNow;
+        if (shipment.Status is ShipmentStatus.Dispatched or ShipmentStatus.InTransit)
+        {
+            shipment.Status = ShipmentStatus.Delivered;
+            shipment.DeliveredAtUtc ??= now;
+            _db.ShipmentEvents.Add(new ShipmentEvent { ShipmentId = shipment.Id, StatusCode = "CUSTOMER_CONFIRMED_DELIVERY", Description = "Customer confirmed parcel delivery." });
+        }
+
+        shipment.CustomerConfirmedReceipt = true;
+        if (order.Shipments.All(s => s.Status == ShipmentStatus.Delivered) && order.Status != OrderStatus.Completed)
+        {
+            order.Status = OrderStatus.Delivered;
+            order.UpdatedAtUtc = now;
+        }
+
+        // Complete order & derive spend ledger ONLY when ALL shipments are delivered+confirmed AND ALL customer obligations are settled
+        // (Customer COD collection satisfies customer liability; carrier-to-seller remittance is separate per FR-20)
+        await TryCompleteOrderAndRecordSpendLedgerAsync(order, now, "Derived from customer-confirmed completed order", ct);
+
+
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return ToShipmentDto(shipment);
     }
 
     public async Task<ShipmentDto> RecordCodCollectionAsync(Guid shipmentId, string sellerId, RecordCodCollectionRequest req, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(req.EvidenceReference))
+        {
+            throw new DomainException("EVIDENCE_REQUIRED", "A non-blank courier POD / collection evidence reference is required.");
+        }
+        if (req.CollectedAmountVnd <= 0)
+        {
+            throw new DomainException("INVALID_COD_AMOUNT", "Collected COD amount must be greater than 0 VND.");
+        }
+
+        var shipmentRef = await _db.Shipments.AsNoTracking().FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
+            ?? throw new KeyNotFoundException("Shipment not found.");
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await AcquireOrderLockAsync(shipmentRef.OrderId, ct);
+
         var shipment = await _db.Shipments.FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
             ?? throw new KeyNotFoundException("Shipment not found.");
         var order = await LoadOrderFullAsync(shipment.OrderId, ct);
+
         if (shipment.CodExpectedVnd <= 0)
         {
             throw new DomainException("NO_COD_EXPECTED", "This shipment does not have a COD balance.");
         }
-        if (shipment.CodStatus != CodStatus.PendingCollection)
+        if (shipment.Status != ShipmentStatus.Delivered)
         {
-            throw new DomainException("COD_ALREADY_COLLECTED", $"COD collection cannot be recorded in status {shipment.CodStatus}.");
+            throw new DomainException("SHIPMENT_NOT_DELIVERED",
+                $"COD collection can only be recorded after shipment is Delivered (current: {shipment.Status}).",
+                StatusCodes.Status409Conflict);
+        }
+        if (shipment.CodStatus != CodStatus.PendingCollection || await _db.CodCollections.AnyAsync(c => c.ShipmentId == shipment.Id, ct))
+        {
+            throw new DomainException("COD_ALREADY_COLLECTED", $"COD collection cannot be recorded in status {shipment.CodStatus}.", StatusCodes.Status409Conflict);
+        }
+
+        // Exact expected COD check: mismatches are logged explicitly as Unmatched discrepancies in Seller Action Center (never falsely paid!)
+        if (req.CollectedAmountVnd != shipment.CodExpectedVnd)
+        {
+            var discrepancyTx = new PaymentTransaction
+            {
+                OrderId = null,
+                ProviderName = "CodDiscrepancy",
+                ProviderTransactionId = $"COD-DIFF-{shipment.Id:N}-{Guid.NewGuid().ToString("N")[..6]}",
+                PaymentReference = $"COD-DIFF:{order.OrderNumber}:{shipment.Id:N}",
+                AmountVnd = req.CollectedAmountVnd,
+                Status = PaymentTransactionStatus.Unmatched,
+                IsSimulated = true,
+                RawPayloadJson = JsonSerializer.Serialize(new
+                {
+                    shipment.Id,
+                    order.OrderNumber,
+                    ExpectedCodVnd = shipment.CodExpectedVnd,
+                    CollectedCodVnd = req.CollectedAmountVnd,
+                    EvidenceReference = req.EvidenceReference.Trim(),
+                    SellerId = sellerId
+                })
+            };
+            _db.PaymentTransactions.Add(discrepancyTx);
+            _db.AuditEvents.Add(new AuditEvent
+            {
+                ActorUserId = sellerId,
+                ActorRole = AppRoles.Seller,
+                EntityType = "Shipment",
+                EntityId = shipment.Id.ToString(),
+                Action = "CodCollectionDiscrepancy",
+                DetailsJson = discrepancyTx.RawPayloadJson
+            });
+            await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N27", discrepancyTx.Id.ToString(),
+                "Shipment", shipment.Id.ToString(), $"/seller/orders/{order.Id}?shipment={shipment.Id}",
+                "COD cần đối soát", "COD discrepancy requires reconciliation", CommerceNotifications.EmailMode.None, ct);
+            await _db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+
+            throw new DomainException("COD_AMOUNT_MISMATCH",
+                $"Collected COD ({req.CollectedAmountVnd:N0} VND) does not match expected COD ({shipment.CodExpectedVnd:N0} VND). Discrepancy logged to Seller Action Center.",
+                StatusCodes.Status409Conflict);
         }
 
         _db.CodCollections.Add(new CodCollection
@@ -702,24 +1769,72 @@ public sealed class CheckoutPaymentShippingService
         shipment.CodStatus = CodStatus.CollectedPendingRemittance;
 
         // Customer COD liability is satisfied upon verified courier collection (distinct from courier->seller remittance per FR-20)
-        order.PaidAmountVnd += req.CollectedAmountVnd;
-        var codOb = order.Obligations.FirstOrDefault(o => o.Type == ObligationType.CodBalance);
+        // Strictly allocate capped to remaining unpaid COD obligation & remaining unpaid order balance
+        long allocated = 0;
+        var codOb = order.Obligations.FirstOrDefault(o => o.Type == ObligationType.CodBalance && o.Status != ObligationStatus.Paid);
         if (codOb is not null)
         {
-            codOb.PaidAmountVnd += req.CollectedAmountVnd;
+            var remainingOb = Math.Max(0, codOb.AmountVnd - codOb.PaidAmountVnd);
+            allocated = Math.Min(req.CollectedAmountVnd, remainingOb);
+            codOb.PaidAmountVnd += allocated;
             codOb.Status = codOb.PaidAmountVnd >= codOb.AmountVnd ? ObligationStatus.Paid : ObligationStatus.PartiallyPaid;
         }
+        else
+        {
+            var remainingOrder = Math.Max(0, order.TotalAmountVnd - order.PaidAmountVnd);
+            allocated = Math.Min(req.CollectedAmountVnd, remainingOrder);
+        }
+        order.PaidAmountVnd += allocated;
+        order.UpdatedAtUtc = DateTimeOffset.UtcNow;
+
+        // If customer had already confirmed receipt of all delivered shipments before COD POD arrived, complete & derive ledger now
+        await TryCompleteOrderAndRecordSpendLedgerAsync(order, order.UpdatedAtUtc, "Derived from COD-settled completed order", ct);
+
+        await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N27", $"{shipment.Id}:collection",
+            "Shipment", shipment.Id.ToString(), $"/seller/orders/{order.Id}?shipment={shipment.Id}",
+            "COD chờ đối soát chuyển tiền", "COD awaiting carrier remittance", CommerceNotifications.EmailMode.None, ct);
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return ToShipmentDto(shipment);
     }
 
     public async Task<ShipmentDto> RecordCodRemittanceAsync(Guid shipmentId, string sellerId, RecordCodRemittanceRequest req, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(req.BankReference))
+        {
+            throw new DomainException("BANK_REFERENCE_REQUIRED", "A non-blank bank settlement reference is required for COD remittance.");
+        }
+        if (req.RemittedAmountVnd <= 0)
+        {
+            throw new DomainException("INVALID_REMITTANCE_AMOUNT", "Remitted COD amount must be greater than 0 VND.");
+        }
+
+        var shipmentRef = await _db.Shipments.AsNoTracking().FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
+            ?? throw new KeyNotFoundException("Shipment not found.");
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await AcquireOrderLockAsync(shipmentRef.OrderId, ct);
+
         var shipment = await _db.Shipments.FirstOrDefaultAsync(s => s.Id == shipmentId, ct)
             ?? throw new KeyNotFoundException("Shipment not found.");
+
+        if (shipment.CodStatus == CodStatus.Remitted || await _db.CodRemittances.AnyAsync(r => r.ShipmentId == shipment.Id, ct))
+        {
+            throw new DomainException("COD_ALREADY_REMITTED", "COD remittance has already been recorded for this shipment.", StatusCodes.Status409Conflict);
+        }
         if (shipment.CodStatus != CodStatus.CollectedPendingRemittance)
         {
-            throw new DomainException("COD_NOT_COLLECTED", "COD collection must be recorded before courier remittance.");
+            throw new DomainException("COD_NOT_COLLECTED", "COD collection must be recorded before courier remittance.", StatusCodes.Status409Conflict);
+        }
+
+        var collection = await _db.CodCollections.FirstOrDefaultAsync(c => c.ShipmentId == shipment.Id, ct)
+            ?? throw new DomainException("COD_NOT_COLLECTED", "No verified COD collection record found for this shipment.", StatusCodes.Status409Conflict);
+
+        if (req.RemittedAmountVnd != collection.CollectedAmountVnd)
+        {
+            throw new DomainException("COD_REMITTANCE_MISMATCH",
+                $"Remitted amount ({req.RemittedAmountVnd:N0} VND) must match verified collected COD ({collection.CollectedAmountVnd:N0} VND); over-remittance or partial mismatch is rejected.",
+                StatusCodes.Status409Conflict);
         }
 
         _db.CodRemittances.Add(new CodRemittance
@@ -729,127 +1844,467 @@ public sealed class CheckoutPaymentShippingService
             BankReference = req.BankReference.Trim()
         });
         shipment.CodStatus = CodStatus.Remitted;
+        _db.AuditEvents.Add(new AuditEvent
+        {
+            ActorUserId = sellerId,
+            ActorRole = AppRoles.Seller,
+            EntityType = "Shipment",
+            EntityId = shipment.Id.ToString(),
+            Action = "RecordCodRemittance",
+            DetailsJson = JsonSerializer.Serialize(new { shipment.Id, req.RemittedAmountVnd, BankReference = req.BankReference.Trim() })
+        });
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return ToShipmentDto(shipment);
+    }
+
+    internal async Task AcquireOrderLockAsync(Guid orderId, CancellationToken ct)
+    {
+        var bytes = orderId.ToByteArray();
+        var lockKey = BitConverter.ToInt64(bytes, 0) ^ BitConverter.ToInt64(bytes, 8);
+        await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({lockKey});", ct);
+    }
+
+    private async Task TryCompleteOrderAndRecordSpendLedgerAsync(Order order, DateTimeOffset nowUtc, string reasonPrefix, CancellationToken ct)
+    {
+        if (order.Status == OrderStatus.Completed) return;
+
+        var allFulfilledAndConfirmed = order.Shipments.Count > 0 &&
+            order.Shipments.All(s => s.Status == ShipmentStatus.Delivered && s.CustomerConfirmedReceipt);
+        if (!allFulfilledAndConfirmed) return;
+
+        var allObligationsSettled = order.Obligations.All(o =>
+            o.Status is ObligationStatus.Paid or ObligationStatus.Cancelled or ObligationStatus.Expired);
+        var allCodCollected = order.Shipments
+            .Where(s => s.CodExpectedVnd > 0)
+            .All(s => s.CodStatus is CodStatus.CollectedPendingRemittance or CodStatus.Remitted);
+        var paidInFull = order.PaidAmountVnd >= order.TotalAmountVnd;
+
+        if (!allObligationsSettled || !allCodCollected || !paidInFull) return;
+
+        order.Status = OrderStatus.Completed;
+        order.UpdatedAtUtc = nowUtc;
+
+        await CommerceNotifications.ToAccountAsync(_db, order.CustomerId, AppRoles.Customer, "N26", order.Id.ToString(),
+            "Order", order.Id.ToString(), $"/account/orders/{order.Id}", "Đơn hàng đã hoàn tất", "Order completed", CommerceNotifications.EmailMode.Optional, ct);
+
+        var netGoodsVnd = Math.Max(0, order.SubtotalVnd - order.VoucherDiscountVnd);
+        var ledgerKey = $"order-complete:{order.Id:N}";
+        if (netGoodsVnd > 0 && !await _db.SpendLedgerEntries.AnyAsync(e => e.IdempotencyKey == ledgerKey, ct))
+        {
+            var (weekKey, monthKey) = LoyaltyLeaderboardService.GetVietnamPeriodKeys(nowUtc);
+            _db.SpendLedgerEntries.Add(new SpendLedgerEntry
+            {
+                CustomerId = order.CustomerId,
+                OrderId = order.Id,
+                SignedAmountVnd = netGoodsVnd,
+                PeriodWeekKey = weekKey,
+                PeriodMonthKey = monthKey,
+                Reason = $"{reasonPrefix} {order.OrderNumber}",
+                IdempotencyKey = ledgerKey,
+                OccurredAtUtc = nowUtc,
+                RecordedAtUtc = DateTimeOffset.UtcNow
+            });
+        }
     }
 
     // --- After-Sales & Refunds (Inspection-Gated Restock + Refund Cap) ---
     public async Task<AfterSalesCaseDto> OpenAfterSalesCaseAsync(string userId, string role, OpenAfterSalesCaseRequest req, CancellationToken ct)
     {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        await AcquireOrderLockAsync(req.OrderId, ct);
+        if (role != AppRoles.Seller && role != AppRoles.Customer)
+        {
+            throw new UnauthorizedAccessException("Only Seller or owning Customer may open after-sales cases (ADR-08).");
+        }
         var order = await LoadOrderFullAsync(req.OrderId, ct);
         if (role == AppRoles.Customer && order.CustomerId != userId)
         {
             throw new UnauthorizedAccessException("Cannot open a case for another customer's order.");
         }
 
+        if (req.Type == AfterSalesType.Exchange)
+            throw new DomainException("USE_EXCHANGE_WORKFLOW", "Open an exchange through the line-specific exchange workflow.");
+        if (req.Type == AfterSalesType.Return)
+        {
+            if (order.Status is not (OrderStatus.Delivered or OrderStatus.Completed) && !order.Shipments.Any(s => s.Status == ShipmentStatus.Returned))
+                throw new DomainException("RETURN_NOT_ELIGIBLE", "A return requires delivered or physically returned goods.", StatusCodes.Status409Conflict);
+            var item = req.OrderItemId.HasValue ? order.Items.SingleOrDefault(x => x.Id == req.OrderItemId.Value) : null;
+            if (item is null || !req.AffectedQty.HasValue || req.AffectedQty <= 0 || req.AffectedQty > item.Quantity)
+                throw new DomainException("ITEM_QUANTITY_REQUIRED", "Specify the exact purchased line and return quantity.");
+            var alreadyClaimed = await _db.AfterSalesCases.Where(c => c.OrderId == order.Id && c.OrderItemId == item.Id && c.Status != AfterSalesStatus.Rejected).SumAsync(c => c.AffectedQty, ct);
+            if (alreadyClaimed + req.AffectedQty > item.Quantity)
+                throw new DomainException("EXCEEDS_REMAINING_ITEM_QTY", "Return quantity exceeds the remaining eligible line quantity.", StatusCodes.Status409Conflict);
+        }
         var c = new AfterSalesCase
         {
             OrderId = order.Id,
             OpenedByUserId = userId,
             Type = req.Type,
+            OrderItemId = req.Type == AfterSalesType.Return ? req.OrderItemId : null,
+            AffectedQty = req.Type == AfterSalesType.Return ? req.AffectedQty!.Value : 0,
             Status = AfterSalesStatus.Open,
             Reason = req.Reason.Trim()
         };
         _db.AfterSalesCases.Add(c);
+        await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N28", c.Id.ToString(), "AfterSalesCase", c.Id.ToString(),
+            $"/seller/after-sales/{c.Id}", "Yêu cầu hậu mãi mới", "New after-sales case", CommerceNotifications.EmailMode.None, ct);
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return ToCaseDto(c);
     }
 
     public async Task<AfterSalesCaseDto> ResolveAfterSalesCaseAsync(Guid caseId, string sellerId, ResolveAfterSalesCaseRequest req, CancellationToken ct)
     {
+        var caseRef = await _db.AfterSalesCases.AsNoTracking().FirstOrDefaultAsync(x => x.Id == caseId, ct)
+            ?? throw new KeyNotFoundException("After-sales case not found.");
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        await AcquireOrderLockAsync(caseRef.OrderId, ct);
+
         var c = await _db.AfterSalesCases.FirstOrDefaultAsync(x => x.Id == caseId, ct)
             ?? throw new KeyNotFoundException("After-sales case not found.");
+        if (c.Status is AfterSalesStatus.Resolved or AfterSalesStatus.Rejected)
+        {
+            throw new DomainException("CASE_ALREADY_CLOSED", $"After-sales case is already closed ({c.Status}).", StatusCodes.Status409Conflict);
+        }
+
+        if (c.Type == AfterSalesType.Exchange) throw new DomainException("USE_EXCHANGE_WORKFLOW", "Use exchange inspection and replacement workflow.", StatusCodes.Status409Conflict);
         var order = await LoadOrderFullAsync(c.OrderId, ct);
+        var now = DateTimeOffset.UtcNow;
+
+        if (c.Type == AfterSalesType.Cancellation && req.NewStatus is AfterSalesStatus.Approved or AfterSalesStatus.Resolved)
+        {
+            await StagePreDispatchCancellationAsync(order, sellerId, now, ct);
+        }
+        else if (req.RestoreStockIfEligible && req.InspectionPassed && !c.StockRestored)
+        {
+            if (c.Type != AfterSalesType.Return || !c.OrderItemId.HasValue || c.AffectedQty <= 0 || req.NewStatus is not (AfterSalesStatus.Approved or AfterSalesStatus.Resolved))
+                throw new DomainException("RETURN_LINE_INSPECTION_REQUIRED", "Stock restoration requires inspected return of a specific purchased line.", StatusCodes.Status409Conflict);
+            if (!order.Shipments.Any(s => s.Status is ShipmentStatus.Delivered or ShipmentStatus.Returned))
+                throw new DomainException("RETURN_NOT_ELIGIBLE", "Returned goods must have been dispatched and then delivered or physically returned.", StatusCodes.Status409Conflict);
+            var targetItem = order.Items.SingleOrDefault(i => i.Id == c.OrderItemId.Value && i.VariantId.HasValue && !i.IsCustom)
+                ?? throw new DomainException("RETURN_NOT_STOCK_ITEM", "This returned line does not represent restockable catalog stock.");
+            if (c.AffectedQty > targetItem.Quantity) throw new DomainException("INVALID_QTY", "Return quantity exceeds line quantity.");
+            var variant = await _db.ProductVariants.SingleAsync(v => v.Id == targetItem.VariantId!.Value, ct);
+            variant.OnHandQty += c.AffectedQty;
+            _db.InventoryMovements.Add(new InventoryMovement { VariantId = variant.Id, MovementType = InventoryMovementType.Restock,
+                QuantityDelta = c.AffectedQty, OnHandAfter = variant.OnHandQty, ReservedAfter = variant.ReservedQty,
+                BackorderUsedAfter = variant.BackorderUsedQty, ReferenceType = "AfterSalesCase", ReferenceId = c.Id.ToString(),
+                Reason = "Specific returned line passed inspection", ActorUserId = sellerId });
+            c.StockRestored = true;
+        }
 
         c.Status = req.NewStatus;
         c.InspectionPassed = req.InspectionPassed;
         c.ResolutionNotes = req.ResolutionNotes?.Trim();
-        c.UpdatedAtUtc = DateTimeOffset.UtcNow;
-
-        // Restocking ONLY after inspection passed (A05)
-        if (req.RestoreStockIfEligible && req.InspectionPassed && !c.StockRestored)
-        {
-            foreach (var item in order.Items.Where(i => i.VariantId.HasValue && !i.IsCustom))
-            {
-                var variant = await _db.ProductVariants.FindAsync(new object[] { item.VariantId!.Value }, ct);
-                if (variant is not null)
-                {
-                    variant.OnHandQty += item.Quantity;
-                }
-            }
-            c.StockRestored = true;
-        }
-
-        if (c.Type == AfterSalesType.Cancellation && req.NewStatus == AfterSalesStatus.Approved)
-        {
-            order.Status = OrderStatus.Cancelled;
-            var activeRes = await _db.StockReservations.Where(r => r.OrderId == order.Id && !r.IsCommitted && !r.IsReleased).ToListAsync(ct);
-            foreach (var r in activeRes)
-            {
-                var v = await _db.ProductVariants.FindAsync(new object[] { r.VariantId }, ct);
-                if (v is not null)
-                {
-                    if (r.IsBackorderAllocation) v.BackorderUsedQty = Math.Max(0, v.BackorderUsedQty - r.Quantity);
-                    else v.ReservedQty = Math.Max(0, v.ReservedQty - r.Quantity);
-                }
-                r.IsReleased = true;
-            }
-        }
-
+        c.UpdatedAtUtc = now;
+        await CommerceNotifications.ToAccountAsync(_db, order.CustomerId, AppRoles.Customer, "N29", $"{c.Id}:{c.Status}:{now:O}",
+            "AfterSalesCase", c.Id.ToString(), $"/account/after-sales/{c.Id}", "Yêu cầu hậu mãi được cập nhật", "After-sales case updated", CommerceNotifications.EmailMode.Optional, ct);
+        await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return ToCaseDto(c);
+    }
+
+    // Shared by seller-approved cancellation and customer rejection of a delay. Caller owns the transaction and order lock.
+    internal async Task StagePreDispatchCancellationAsync(Order order, string actorId, DateTimeOffset now, CancellationToken ct)
+    {
+        // Never allow cancellation while dispatch is pending/unknown external OR after dispatch!
+        if (order.Shipments.Any(s => s.DispatchIntentState is DispatchIntentState.PendingExternal or DispatchIntentState.UnknownExternal))
+        {
+            throw new DomainException("CANNOT_CANCEL_PENDING_DISPATCH",
+                "Cannot approve cancellation while a shipment has a pending or unknown external carrier dispatch; reconcile dispatch first.",
+                StatusCodes.Status409Conflict);
+        }
+        if (order.Shipments.Any(s => s.DispatchIntentState == DispatchIntentState.Confirmed || s.Status != ShipmentStatus.PendingDispatch))
+        {
+            throw new DomainException("CANNOT_CANCEL_AFTER_DISPATCH",
+                "Cannot approve cancellation after a shipment has been dispatched; open a Return case instead.",
+                StatusCodes.Status409Conflict);
+        }
+
+        order.Status = OrderStatus.Cancelled;
+        order.UpdatedAtUtc = now;
+
+        // Release BOTH un-committed (ReservedQty) AND committed-but-undispatched (CommittedQty) + BackorderUsedQty ONCE;
+        // NEVER restock OnHandQty for undispatched units!
+        var undispatchedRes = await _db.StockReservations
+            .Where(r => r.OrderId == order.Id && !r.IsDispatched && !r.IsReleased)
+            .ToListAsync(ct);
+        foreach (var r in undispatchedRes)
+        {
+            var v = await _db.ProductVariants.FindAsync(new object[] { r.VariantId }, ct);
+            if (v is not null)
+            {
+                if (r.IsBackorderAllocation) v.BackorderUsedQty = Math.Max(0, v.BackorderUsedQty - r.Quantity);
+                else if (r.IsCommitted) v.CommittedQty = Math.Max(0, v.CommittedQty - r.Quantity);
+                else v.ReservedQty = Math.Max(0, v.ReservedQty - r.Quantity);
+
+                _db.InventoryMovements.Add(new InventoryMovement
+                {
+                    VariantId = v.Id,
+                    MovementType = InventoryMovementType.Release,
+                    QuantityDelta = r.Quantity,
+                    OnHandAfter = v.OnHandQty,
+                    ReservedAfter = v.ReservedQty,
+                    BackorderUsedAfter = v.BackorderUsedQty,
+                    ReferenceType = "CancellationCase",
+                    ReferenceId = order.OrderNumber,
+                    Reason = $"Pre-dispatch cancellation released {(r.IsCommitted ? "committed" : "reserved")} stock",
+                    ActorUserId = actorId
+                });
+            }
+            r.IsReleased = true;
+        }
+
+        // Restore vouchers ONCE
+        var redemptions = await _db.VoucherRedemptions.Where(vr => vr.OrderId == order.Id).ToListAsync(ct);
+        if (redemptions.Count > 0)
+        {
+            var vIds = redemptions.Select(vr => vr.VoucherId).Distinct().ToList();
+            var vMap = await _db.Vouchers.Where(v => vIds.Contains(v.Id)).ToDictionaryAsync(v => v.Id, ct);
+            foreach (var vr in redemptions)
+            {
+                if (vMap.TryGetValue(vr.VoucherId, out var vch))
+                    vch.UsedCount = Math.Max(0, vch.UsedCount - 1);
+            }
+            _db.VoucherRedemptions.RemoveRange(redemptions);
+                foreach (var redemption in redemptions)
+                    await CommerceNotifications.ToAccountAsync(_db, order.CustomerId, AppRoles.Customer, "N34", $"{redemption.Id}:restored",
+                        "Voucher", redemption.VoucherId.ToString(), "/account/vouchers", "Lượt dùng voucher đã được hoàn lại", "Voucher use restored", CommerceNotifications.EmailMode.Optional, ct);
+        }
+        var outstanding = await _db.PaymentObligations.Where(o => o.OrderId == order.Id &&
+            (o.Status == ObligationStatus.Pending || o.Status == ObligationStatus.PartiallyPaid || o.Status == ObligationStatus.AwaitingCustomerApproval)).ToListAsync(ct);
+        foreach (var obligation in outstanding) obligation.Status = ObligationStatus.Cancelled;
     }
 
     public async Task<RefundRecordDto> CreateAndExecuteRefundAsync(string sellerId, CreateRefundRequest req, CancellationToken ct)
     {
-        var existing = await _db.RefundRecords.FirstOrDefaultAsync(r => r.IdempotencyKey == req.IdempotencyKey.Trim(), ct);
+        if (req.AmountVnd <= 0)
+        {
+            throw new DomainException("INVALID_REFUND_AMOUNT", "Refund amount must be greater than 0 VND.");
+        }
+
+        var trimmedKey = req.IdempotencyKey.Trim();
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await AcquireOrderLockAsync(req.OrderId, ct);
+
+        var existing = await _db.RefundRecords.FirstOrDefaultAsync(r => r.IdempotencyKey == trimmedKey, ct);
         if (existing is not null)
         {
+            if (existing.OrderId != req.OrderId || existing.AfterSalesCaseId != req.AfterSalesCaseId ||
+                existing.AmountVnd != req.AmountVnd ||
+                !string.Equals(existing.ExecutionMode, req.ExecutionMode, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new DomainException("IDEMPOTENCY_KEY_CONFLICT",
+                    "IdempotencyKey was already used with a different refund payload.",
+                    StatusCodes.Status409Conflict);
+            }
+            await tx.CommitAsync(ct);
             return ToRefundDto(existing);
         }
 
         var order = await LoadOrderFullAsync(req.OrderId, ct);
-        var refundableBalance = order.PaidAmountVnd - order.RefundedAmountVnd;
+        // Cap strictly across ALL non-rejected RefundRecords (PendingApproval + Approved + Executed) — never double-subtract!
+        var reservedOrExecutedVnd = await _db.RefundRecords
+            .Where(r => r.OrderId == order.Id && r.Status != RefundStatus.Rejected)
+            .SumAsync(r => r.AmountVnd, ct);
+        var refundableBalance = Math.Max(0, order.PaidAmountVnd - reservedOrExecutedVnd);
         if (req.AmountVnd > refundableBalance)
         {
             throw new DomainException("REFUND_EXCEEDS_PAID_BALANCE",
-                $"Requested refund ({req.AmountVnd} VND) exceeds refundable balance ({refundableBalance} VND).");
+                $"Requested refund ({req.AmountVnd} VND) exceeds remaining refundable balance ({refundableBalance} VND after reserving {reservedOrExecutedVnd} VND).");
         }
 
-        // Q11 honesty: Manual refunds start as Approved (awaiting bank transfer proof), never faking instant bank payout
+        // Q11 honesty: Manual refunds start as Approved (reserved, awaiting bank transfer proof);
+        // order.RefundedAmountVnd increments ONLY when a refund is actually Executed (no fake payout!).
         var isManual = string.Equals(req.ExecutionMode, "Manual", StringComparison.OrdinalIgnoreCase);
+        if (!isManual && (!string.Equals(req.ExecutionMode, "Simulated", StringComparison.OrdinalIgnoreCase) || !_paymentProvider.IsSimulated))
+            throw new DomainException("REFUND_PROVIDER_NOT_VERIFIED", "Only manual bank-confirmed payout is enabled for live payments; simulated payout is test-only.", StatusCodes.Status409Conflict);
+        var nowUtc = DateTimeOffset.UtcNow;
         var refund = new RefundRecord
         {
             OrderId = order.Id,
             AfterSalesCaseId = req.AfterSalesCaseId,
-            IdempotencyKey = req.IdempotencyKey.Trim(),
+            IdempotencyKey = trimmedKey,
             AmountVnd = req.AmountVnd,
             Status = isManual ? RefundStatus.Approved : RefundStatus.Executed,
             ExecutionMode = req.ExecutionMode,
             ExternalReference = isManual ? null : $"REF-SIM-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}",
             ApprovedByUserId = sellerId,
-            ExecutedAtUtc = isManual ? null : DateTimeOffset.UtcNow
+            ExecutedAtUtc = isManual ? null : nowUtc
         };
         _db.RefundRecords.Add(refund);
-        order.RefundedAmountVnd += req.AmountVnd;
-        order.UpdatedAtUtc = DateTimeOffset.UtcNow;
+
+        if (!isManual)
+        {
+            order.RefundedAmountVnd += req.AmountVnd;
+            order.UpdatedAtUtc = nowUtc;
+            await RecordCappedRefundSpendLedgerReversalAsync(order, refund, nowUtc, "Refund reversal", ct);
+            await CommerceNotifications.ToAccountAsync(_db, order.CustomerId, AppRoles.Customer, "N30", refund.Id.ToString(),
+                "RefundRecord", refund.Id.ToString(), $"/account/orders/{order.Id}", "Hoàn tiền đã thực hiện", "Refund executed", CommerceNotifications.EmailMode.Essential, ct);
+        }
+        else
+        {
+            order.UpdatedAtUtc = nowUtc;
+        }
+
+
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return ToRefundDto(refund);
+    }
+
+    public async Task<RefundRecordDto> ApprovePendingRefundAsync(Guid refundId, string sellerId, CancellationToken ct)
+    {
+        var refundRef = await _db.RefundRecords.AsNoTracking().FirstOrDefaultAsync(r => r.Id == refundId, ct)
+            ?? throw new KeyNotFoundException("Refund record not found.");
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await AcquireOrderLockAsync(refundRef.OrderId, ct);
+
+        var refund = await _db.RefundRecords.FirstOrDefaultAsync(r => r.Id == refundId, ct)
+            ?? throw new KeyNotFoundException("Refund record not found.");
+        if (refund.Status != RefundStatus.PendingApproval)
+        {
+            throw new DomainException("INVALID_REFUND_STATE", $"Only PendingApproval refunds can be approved (current: {refund.Status}).", StatusCodes.Status409Conflict);
+        }
+
+        var order = await _db.Orders.FirstOrDefaultAsync(o => o.Id == refund.OrderId, ct)
+            ?? throw new KeyNotFoundException("Order not found.");
+        var otherActiveRefunds = await _db.RefundRecords
+            .Where(r => r.OrderId == order.Id && r.Id != refund.Id && r.Status != RefundStatus.Rejected)
+            .SumAsync(r => r.AmountVnd, ct);
+        if (otherActiveRefunds + refund.AmountVnd > order.PaidAmountVnd)
+        {
+            throw new DomainException("REFUND_EXCEEDS_PAID_BALANCE",
+                $"Approving refund ({refund.AmountVnd} VND) would exceed paid balance ({order.PaidAmountVnd} VND).");
+        }
+
+        refund.Status = RefundStatus.Approved;
+        refund.ApprovedByUserId = sellerId;
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return ToRefundDto(refund);
     }
 
     public async Task<RefundRecordDto> ConfirmManualRefundPayoutAsync(Guid refundId, string externalReference, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(externalReference))
+        {
+            throw new DomainException("EXTERNAL_REFERENCE_REQUIRED", "A non-blank bank payout reference is required.");
+        }
+
+        var refundRef = await _db.RefundRecords.AsNoTracking().FirstOrDefaultAsync(r => r.Id == refundId, ct)
+            ?? throw new KeyNotFoundException("Refund record not found.");
+
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042002);", ct);
+        await AcquireOrderLockAsync(refundRef.OrderId, ct);
+
         var refund = await _db.RefundRecords.FirstOrDefaultAsync(r => r.Id == refundId, ct)
             ?? throw new KeyNotFoundException("Refund record not found.");
-        if (refund.Status != RefundStatus.Approved)
+        if (refund.Status == RefundStatus.Executed && string.Equals(refund.ExternalReference, externalReference.Trim(), StringComparison.Ordinal))
+            return ToRefundDto(refund);
+        if (refund.Status is not (RefundStatus.Approved or RefundStatus.Unknown))
         {
-            throw new DomainException("INVALID_REFUND_STATE", "Only Approved refunds can be marked as executed with payout proof.");
+            throw new DomainException("INVALID_REFUND_STATE", "Only approved or unknown-outcome refunds can be reconciled as executed with payout proof.");
         }
+
+        if (await _db.RefundRecords.AnyAsync(r => r.Id != refund.Id && r.ExternalReference == externalReference.Trim(), ct))
+            throw new DomainException("DUPLICATE_REFUND_PAYOUT_REFERENCE", "This payout evidence is already assigned to another refund.", StatusCodes.Status409Conflict);
+        var nowUtc = DateTimeOffset.UtcNow;
         refund.Status = RefundStatus.Executed;
         refund.ExternalReference = externalReference.Trim();
-        refund.ExecutedAtUtc = DateTimeOffset.UtcNow;
+        refund.ExecutedAtUtc = nowUtc;
+        refund.LastFailureReason = null;
+
+        var order = await _db.Orders.FirstOrDefaultAsync(o => o.Id == refund.OrderId, ct);
+        if (order is not null)
+        {
+            order.RefundedAmountVnd += refund.AmountVnd;
+            order.UpdatedAtUtc = nowUtc;
+            await RecordCappedRefundSpendLedgerReversalAsync(order, refund, nowUtc, "Manual refund payout reversal", ct);
+        }
+
+        if (order is not null)
+            await CommerceNotifications.ToAccountAsync(_db, order.CustomerId, AppRoles.Customer, "N30", refund.Id.ToString(),
+                "RefundRecord", refund.Id.ToString(), $"/account/orders/{order.Id}", "Hoàn tiền đã thực hiện", "Refund executed", CommerceNotifications.EmailMode.Essential, ct);
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return ToRefundDto(refund);
+    }
+
+    public async Task<RefundRecordDto> ReportRefundExecutionFailureAsync(Guid refundId, string sellerId, ReportRefundExecutionFailureRequest req, CancellationToken ct)
+    {
+        var reference = await _db.RefundRecords.AsNoTracking().SingleOrDefaultAsync(r => r.Id == refundId, ct) ?? throw new KeyNotFoundException("Refund not found.");
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await AcquireOrderLockAsync(reference.OrderId, ct);
+        var r = await _db.RefundRecords.SingleAsync(x => x.Id == refundId, ct);
+        var outcome = req.OutcomeUnknown ? RefundStatus.Unknown : RefundStatus.Failed;
+        if (r.Status == outcome) return ToRefundDto(r);
+        if (r.Status != RefundStatus.Approved) throw new DomainException("INVALID_REFUND_STATE", "Only a pending approved payout can be marked as failed or unknown.", StatusCodes.Status409Conflict);
+        if (string.IsNullOrWhiteSpace(req.EvidenceReason)) throw new DomainException("PAYOUT_EVIDENCE_REQUIRED", "Verified evidence is required.");
+        r.Status = outcome;
+        r.LastFailureReason = req.EvidenceReason.Trim();
+        _db.AuditEvents.Add(new AuditEvent { ActorUserId = sellerId, ActorRole = AppRoles.Seller, EntityType = "RefundRecord", EntityId = r.Id.ToString(), Action = "RefundExecutionException",
+            DetailsJson = JsonSerializer.Serialize(new { Outcome = outcome.ToString(), r.ExecutionAttempt }) });
+        await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N31", $"{r.Id}:{r.ExecutionAttempt}:{outcome}", "RefundRecord", r.Id.ToString(),
+            $"/seller/orders/{r.OrderId}", "Hoàn tiền cần đối soát", "Refund execution requires reconciliation", CommerceNotifications.EmailMode.None, ct);
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return ToRefundDto(r);
+    }
+
+    public async Task<RefundRecordDto> ResolveUnknownRefundAsync(Guid refundId, string sellerId, ResolveUnknownRefundRequest req, CancellationToken ct)
+    {
+        if (!req.VerifiedNotExecuted || string.IsNullOrWhiteSpace(req.EvidenceReason))
+            throw new DomainException("REFUND_RECONCILIATION_REQUIRED", "Prove the payout did not execute, or confirm verified payout evidence.", StatusCodes.Status409Conflict);
+        var reference = await _db.RefundRecords.AsNoTracking().SingleOrDefaultAsync(r => r.Id == refundId, ct) ?? throw new KeyNotFoundException("Refund not found.");
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await AcquireOrderLockAsync(reference.OrderId, ct);
+        var r = await _db.RefundRecords.SingleAsync(x => x.Id == refundId, ct);
+        if (r.Status is not (RefundStatus.Unknown or RefundStatus.Failed))
+            throw new DomainException("INVALID_REFUND_STATE", "Refund is not awaiting reconciliation.", StatusCodes.Status409Conflict);
+        r.Status = RefundStatus.Approved;
+        r.ExecutionAttempt++;
+        r.LastFailureReason = null;
+        _db.AuditEvents.Add(new AuditEvent { ActorUserId = sellerId, ActorRole = AppRoles.Seller, EntityType = "RefundRecord", EntityId = r.Id.ToString(), Action = "RefundRetryAuthorizedAfterReconciliation",
+            DetailsJson = JsonSerializer.Serialize(new { r.ExecutionAttempt, Evidence = req.EvidenceReason.Trim() }) });
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return ToRefundDto(r);
+    }
+
+    private async Task RecordCappedRefundSpendLedgerReversalAsync(Order order, RefundRecord refund, DateTimeOffset nowUtc, string reasonPrefix, CancellationToken ct)
+    {
+        if (order.Status != OrderStatus.Completed) return;
+        var netGoodsVnd = Math.Max(0, order.SubtotalVnd - order.VoucherDiscountVnd);
+        var alreadyReversed = await _db.SpendLedgerEntries
+            .Where(e => e.OrderId == order.Id && e.SignedAmountVnd < 0)
+            .SumAsync(e => -e.SignedAmountVnd, ct);
+        var remainingReversible = Math.Max(0, netGoodsVnd - alreadyReversed);
+        var reversalVnd = Math.Min(refund.AmountVnd, remainingReversible);
+        var refundLedgerKey = $"refund:{refund.Id:N}";
+        if (reversalVnd > 0 && !await _db.SpendLedgerEntries.AnyAsync(e => e.IdempotencyKey == refundLedgerKey, ct))
+        {
+            var (weekKey, monthKey) = LoyaltyLeaderboardService.GetVietnamPeriodKeys(nowUtc);
+            _db.SpendLedgerEntries.Add(new SpendLedgerEntry
+            {
+                CustomerId = order.CustomerId,
+                OrderId = order.Id,
+                SignedAmountVnd = -reversalVnd,
+                PeriodWeekKey = weekKey,
+                PeriodMonthKey = monthKey,
+                Reason = $"{reasonPrefix} for order {order.OrderNumber}",
+                IdempotencyKey = refundLedgerKey,
+                OccurredAtUtc = nowUtc,
+                RecordedAtUtc = DateTimeOffset.UtcNow
+            });
+        }
     }
 
     // --- Helpers ---
@@ -861,11 +2316,15 @@ public sealed class CheckoutPaymentShippingService
             missing.Add("StorePickupLocality");
         if (s is null || s.IsStorePaused)
             missing.Add("StoreActive");
+        if (s is null || !s.PaymentProviderVerified || s.PaymentProviderMode is "Disabled" or "SandboxPendingCredentials")
+            missing.Add("VerifiedPaymentProvider");
+        if (s is null || !s.ShippingProviderVerified || s.ShippingProviderMode is "Disabled" or "SandboxPendingCredentials")
+            missing.Add("VerifiedShippingProvider");
 
         if (missing.Count > 0)
         {
             throw new PrerequisiteMissingException(
-                "Store is paused or missing pickup locality configuration.",
+                "Store is paused or missing pickup locality or verified provider configuration.",
                 missing,
                 "/seller/settings");
         }
@@ -885,14 +2344,75 @@ public sealed class CheckoutPaymentShippingService
         return addr;
     }
 
-    private async Task<(Cart Cart, CustomDesignRequest? CustomReq, CustomQuote? Quote)> LoadCheckoutSourcesAsync(
-        string customerId, Guid? customRequestId, CancellationToken ct)
+    private sealed record CheckoutLineSource(ProductVariant Variant, int Quantity, LargeQuantityRequest? BulkAgreement = null)
     {
-        var cart = await _db.Carts
-            .Include(c => c.Items).ThenInclude(i => i.Variant).ThenInclude(v => v.Product)
-            .Include(c => c.Items).ThenInclude(i => i.Variant).ThenInclude(v => v.PackingProfile)
-            .FirstOrDefaultAsync(c => c.CustomerId == customerId, ct)
-            ?? new Cart { CustomerId = customerId };
+        public long UnitPriceVnd => BulkAgreement?.ProposedUnitPriceVnd ?? Variant.PriceVnd;
+    }
+
+    private async Task<(List<CheckoutLineSource> Lines, CustomDesignRequest? CustomReq, CustomQuote? Quote, List<CartItem> CartItemsToRemove)> LoadCheckoutSourcesAsync(
+        string customerId, Guid? customRequestId, List<Guid>? selectedCartItemIds, BuyNowItemInput? buyNowItem, CancellationToken ct, Guid? bulkRequestId = null, int? expectedBulkVersion = null)
+    {
+        var lines = new List<CheckoutLineSource>();
+        var cartItemsToRemove = new List<CartItem>();
+
+        if (bulkRequestId.HasValue)
+        {
+            if (buyNowItem is not null || customRequestId.HasValue || selectedCartItemIds is { Count: > 0 })
+                throw new DomainException("BULK_CHECKOUT_ISOLATED", "An accepted bulk proposal must be checked out independently.");
+            var bulk = await _db.LargeQuantityRequests.SingleOrDefaultAsync(r => r.Id == bulkRequestId && r.CustomerId == customerId, ct)
+                ?? throw new KeyNotFoundException("Bulk request not found.");
+            if (bulk.Status != "Accepted" || bulk.ConvertedOrderId.HasValue || expectedBulkVersion != bulk.ProposalVersion)
+                throw new DomainException("BULK_AGREEMENT_UNAVAILABLE", "Bulk proposal must be accepted at the exact current version and not already converted.", StatusCodes.Status409Conflict);
+            var agreement = await _db.LargeQuantityProposals.SingleOrDefaultAsync(p => p.RequestId == bulk.Id && p.Version == bulk.ProposalVersion && p.Status == "Accepted", ct);
+            if (agreement is null || agreement.Quantity != bulk.RequestedQty || agreement.UnitPriceVnd != bulk.ProposedUnitPriceVnd || agreement.DepositVnd != bulk.ProposedDepositVnd)
+                throw new DomainException("BULK_AGREEMENT_UNAVAILABLE", "Accepted bulk proposal is missing or inconsistent.", StatusCodes.Status409Conflict);
+            var variant = await _db.ProductVariants.Include(v => v.Product).Include(v => v.PackingProfile)
+                .SingleOrDefaultAsync(v => v.Id == bulk.VariantId && v.IsActive && v.Product.IsPublished && !v.Product.IsDiscontinued, ct)
+                ?? throw new DomainException("VARIANT_UNAVAILABLE", "The negotiated variant is no longer available.", StatusCodes.Status409Conflict);
+            var supply = variant.AvailableQty + (variant.AllowBackorder ? Math.Max(0, variant.BackorderCapacityLimit - variant.BackorderUsedQty) : 0);
+            if (supply < agreement.Quantity) throw new DomainException("INSUFFICIENT_CAPACITY", "The accepted quantity exceeds current available capacity; Seller must update capacity or issue a new proposal.", StatusCodes.Status409Conflict);
+            lines.Add(new CheckoutLineSource(variant, agreement.Quantity, bulk));
+            return (lines, null, null, cartItemsToRemove);
+        }
+
+        if (buyNowItem is not null)
+        {
+            // Isolated Buy-Now: does NOT read or clear customer's cart!
+            var variant = await _db.ProductVariants
+                .Include(v => v.Product).Include(v => v.PackingProfile)
+                .FirstOrDefaultAsync(v => v.Id == buyNowItem.VariantId && v.IsActive, ct)
+                ?? throw new KeyNotFoundException("Product variant not found.");
+            if (!variant.Product.IsPublished || variant.Product.IsDiscontinued)
+                throw new DomainException("PRODUCT_NOT_AVAILABLE_FOR_SALE", "This product is not available for purchase.");
+            if (variant.Product.Kind == ProductKind.CustomTemplate)
+                throw new DomainException("CUSTOM_REQUIRES_QUOTE", "Custom items require a quote before checkout.");
+            lines.Add(new CheckoutLineSource(variant, buyNowItem.Quantity));
+        }
+        else
+        {
+            var cart = await _db.Carts
+                .Include(c => c.Items).ThenInclude(i => i.Variant).ThenInclude(v => v.Product)
+                .Include(c => c.Items).ThenInclude(i => i.Variant).ThenInclude(v => v.PackingProfile)
+                .FirstOrDefaultAsync(c => c.CustomerId == customerId, ct);
+
+            if (cart is not null && cart.Items.Count > 0)
+            {
+                var chosen = selectedCartItemIds is { Count: > 0 }
+                    ? cart.Items.Where(i => selectedCartItemIds.Contains(i.Id)).ToList()
+                    : cart.Items.ToList();
+
+                if (selectedCartItemIds is { Count: > 0 } && chosen.Count == 0 && !customRequestId.HasValue)
+                {
+                    throw new DomainException("SELECTED_CART_ITEMS_NOT_FOUND", "None of the selected cart items were found.");
+                }
+
+                foreach (var ci in chosen)
+                {
+                    lines.Add(new CheckoutLineSource(ci.Variant, ci.Quantity));
+                    cartItemsToRemove.Add(ci);
+                }
+            }
+        }
 
         CustomDesignRequest? customReq = null;
         CustomQuote? customQuote = null;
@@ -909,79 +2429,223 @@ public sealed class CheckoutPaymentShippingService
                 ?? throw new DomainException("CUSTOM_QUOTE_NOT_ACCEPTED", "Custom design request does not have an accepted quote.");
         }
 
-        if (cart.Items.Count == 0 && customQuote is null)
+        if (lines.Count == 0 && customQuote is null)
         {
-            throw new DomainException("EMPTY_CHECKOUT", "Cart is empty and no accepted custom quote was specified.");
+            throw new DomainException("EMPTY_CHECKOUT", "Cart is empty and no buy-now item or accepted custom quote was specified.");
         }
 
-        return (cart, customReq, customQuote);
+        return (lines, customReq, customQuote, cartItemsToRemove);
     }
 
-    private async Task<(Voucher? Voucher, long DiscountVnd)> ValidateVoucherAsync(string customerId, string? code, long subtotalVnd, CancellationToken ct)
+    private static List<string> CollectRequestedVoucherCodes(string? singleCode, List<string>? codes)
     {
-        if (string.IsNullOrWhiteSpace(code)) return (null, 0);
-        var normalized = code.Trim().ToUpperInvariant();
-        var v = await _db.Vouchers.FirstOrDefaultAsync(x => x.Code == normalized && x.IsActive, ct)
-            ?? throw new DomainException("INVALID_VOUCHER", $"Voucher '{normalized}' is invalid or inactive.");
-
-        var now = DateTimeOffset.UtcNow;
-        if (now < v.StartsAtUtc || now > v.ExpiresAtUtc || v.UsedCount >= v.UsageLimit)
+        var list = new List<string>();
+        if (!string.IsNullOrWhiteSpace(singleCode)) list.Add(singleCode.Trim().ToUpperInvariant());
+        if (codes is not null)
         {
-            throw new DomainException("VOUCHER_UNAVAILABLE", $"Voucher '{normalized}' is expired or fully redeemed.");
-        }
-        if (subtotalVnd < v.MinOrderSubtotalVnd)
-        {
-            throw new DomainException("VOUCHER_MIN_SPEND", $"Minimum subtotal of {v.MinOrderSubtotalVnd} VND required.");
-        }
-
-        if (!string.IsNullOrWhiteSpace(v.RequiredTierCode))
-        {
-            var monthStart = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero);
-            var netSpend = await _db.Orders
-                .Where(o => o.CustomerId == customerId && o.CreatedAtUtc >= monthStart && o.Status != OrderStatus.Cancelled)
-                .SumAsync(o => (long?)(o.PaidAmountVnd - o.RefundedAmountVnd), ct) ?? 0;
-            var rules = await _db.MembershipTierRules.OrderBy(r => r.MinMonthlySpendVnd).ToListAsync(ct);
-            var requiredRule = rules.FirstOrDefault(r => string.Equals(r.Code, v.RequiredTierCode, StringComparison.OrdinalIgnoreCase));
-            var customerRule = rules.LastOrDefault(r => netSpend >= r.MinMonthlySpendVnd);
-            if (requiredRule is not null && (customerRule is null || customerRule.DisplayOrder < requiredRule.DisplayOrder))
+            foreach (var c in codes)
             {
-                throw new DomainException("VOUCHER_TIER_REQUIRED",
-                    $"Voucher '{normalized}' requires membership tier '{v.RequiredTierCode}'.");
+                if (!string.IsNullOrWhiteSpace(c)) list.Add(c.Trim().ToUpperInvariant());
             }
         }
-
-        long discount = v.DiscountType == VoucherDiscountType.FixedVnd
-            ? v.DiscountValue
-            : (subtotalVnd * v.DiscountValue) / 100;
-        if (v.MaxDiscountVnd.HasValue) discount = Math.Min(discount, v.MaxDiscountVnd.Value);
-        discount = Math.Min(discount, subtotalVnd);
-        return (v, discount);
+        return list.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    private static bool HasMixedFulfillment(Cart cart, CustomQuote? customQuote)
+    private async Task<(List<Voucher> Vouchers, long GoodsDiscountVnd, long ShippingDiscountVnd)> ValidateVoucherSetAsync(
+        string customerId, List<string> codes, long catalogSubtotalVnd, long customSubtotalVnd, long shippingFeeVnd, CancellationToken ct)
     {
-        var hasStocked = cart.Items.Any(i => i.Variant.OnHandQty - i.Variant.ReservedQty >= i.Quantity);
-        var hasDelayed = customQuote is not null || cart.Items.Any(i => i.Variant.OnHandQty - i.Variant.ReservedQty < i.Quantity);
+        if (codes.Count == 0) return (new List<Voucher>(), 0, 0);
+
+        var loaded = new List<Voucher>();
+        var seenGroups = new HashSet<VoucherGroup>();
+        var now = DateTimeOffset.UtcNow;
+
+        foreach (var normalized in codes)
+        {
+            var v = await _db.Vouchers.FirstOrDefaultAsync(x => x.Code == normalized && x.IsActive, ct)
+                ?? throw new DomainException("INVALID_VOUCHER", $"Voucher '{normalized}' is invalid or inactive.");
+
+            if (v.IsPrivate && !string.Equals(v.AssignedCustomerId, customerId, StringComparison.Ordinal))
+                throw new DomainException("VOUCHER_PRIVATE_FORBIDDEN", $"Voucher '{normalized}' is private and not assigned to your account.", StatusCodes.Status403Forbidden);
+
+            if (now < v.StartsAtUtc || now > v.ExpiresAtUtc || v.UsedCount >= v.UsageLimit)
+                throw new DomainException("VOUCHER_UNAVAILABLE", $"Voucher '{normalized}' is expired or fully redeemed.");
+
+            var custUsed = await _db.VoucherRedemptions.CountAsync(r => r.VoucherId == v.Id && r.CustomerId == customerId, ct);
+            if (custUsed >= v.PerCustomerLimit)
+                throw new DomainException("VOUCHER_CUSTOMER_LIMIT_REACHED", $"You have already reached the usage limit for voucher '{normalized}'.");
+
+            var eligibleSubtotal = v.AllowCustomItems ? (catalogSubtotalVnd + customSubtotalVnd) : catalogSubtotalVnd;
+            if (eligibleSubtotal <= 0 && v.Group != VoucherGroup.Shipping)
+                throw new DomainException("VOUCHER_CUSTOM_NOT_ALLOWED", $"Voucher '{normalized}' cannot be applied to custom design items.");
+            if (eligibleSubtotal < v.MinOrderSubtotalVnd)
+                throw new DomainException("VOUCHER_MIN_SPEND", $"Minimum eligible subtotal of {v.MinOrderSubtotalVnd} VND required for '{normalized}'.");
+
+            if (!string.IsNullOrWhiteSpace(v.RequiredTierCode))
+            {
+                var (customerRule, requiredRule) = await ResolveTierEligibilityAsync(customerId, v.RequiredTierCode, ct);
+                if (requiredRule is not null && (customerRule is null || customerRule.DisplayOrder < requiredRule.DisplayOrder))
+                    throw new DomainException("VOUCHER_TIER_REQUIRED", $"Voucher '{normalized}' requires membership tier '{v.RequiredTierCode}'.");
+            }
+
+            if (!seenGroups.Add(v.Group))
+                throw new DomainException("VOUCHER_GROUP_CONFLICT", $"At most one voucher per group ({v.Group}) may be applied.");
+
+            loaded.Add(v);
+        }
+
+        if (!AreVouchersMutuallyCompatible(loaded))
+        {
+            throw new DomainException("VOUCHER_INCOMPATIBLE", "Selected vouchers are mutually incompatible across voucher groups.");
+        }
+
+        var (goodsDisc, shipDisc) = ComputeVoucherSetDiscounts(loaded, catalogSubtotalVnd, customSubtotalVnd, shippingFeeVnd);
+        return (loaded, goodsDisc, shipDisc);
+    }
+
+    private async Task<bool> IsVoucherIndividuallyEligibleAsync(string customerId, Voucher v, long catalogSubtotal, long customSubtotal, CancellationToken ct)
+    {
+        var eligibleSubtotal = v.AllowCustomItems ? (catalogSubtotal + customSubtotal) : catalogSubtotal;
+        if (eligibleSubtotal <= 0 && v.Group != VoucherGroup.Shipping) return false;
+        if (eligibleSubtotal < v.MinOrderSubtotalVnd) return false;
+        var custUsed = await _db.VoucherRedemptions.CountAsync(r => r.VoucherId == v.Id && r.CustomerId == customerId, ct);
+        if (custUsed >= v.PerCustomerLimit) return false;
+        if (!string.IsNullOrWhiteSpace(v.RequiredTierCode))
+        {
+            var (customerRule, requiredRule) = await ResolveTierEligibilityAsync(customerId, v.RequiredTierCode, ct);
+            if (requiredRule is not null && (customerRule is null || customerRule.DisplayOrder < requiredRule.DisplayOrder)) return false;
+        }
+        return true;
+    }
+
+    private async Task<(MembershipTierRule? CustomerRule, MembershipTierRule? RequiredRule)> ResolveTierEligibilityAsync(
+        string customerId, string requiredTierCode, CancellationToken ct)
+    {
+        var rules = await _db.MembershipTierRules.OrderBy(r => r.MinMonthlySpendVnd).ToListAsync(ct);
+        var requiredRule = rules.FirstOrDefault(r => string.Equals(r.Code, requiredTierCode, StringComparison.OrdinalIgnoreCase));
+        var (tierCode, _) = await LoyaltyLeaderboardService.ResolveFinalizedTierAsync(_db, customerId, DateTimeOffset.UtcNow, ct);
+        var customerRule = rules.FirstOrDefault(r => string.Equals(r.Code, tierCode, StringComparison.OrdinalIgnoreCase));
+        return (customerRule, requiredRule);
+    }
+
+    private static bool AreVouchersMutuallyCompatible(IReadOnlyList<Voucher> vouchers)
+    {
+        for (int i = 0; i < vouchers.Count; i++)
+        {
+            var aExcl = ParseGroupSet(vouchers[i].IncompatibleWithGroupsCsv);
+            for (int j = i + 1; j < vouchers.Count; j++)
+            {
+                var bExcl = ParseGroupSet(vouchers[j].IncompatibleWithGroupsCsv);
+                if (aExcl.Contains(vouchers[j].Group.ToString()) || bExcl.Contains(vouchers[i].Group.ToString()))
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static HashSet<string> ParseGroupSet(string? csv) =>
+        string.IsNullOrWhiteSpace(csv)
+            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            : csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static (long GoodsDiscountVnd, long ShippingDiscountVnd) ComputeVoucherSetDiscounts(
+        IReadOnlyList<Voucher> vouchers, long catalogSubtotal, long customSubtotal, long shippingFee)
+    {
+        long goodsDiscount = 0;
+        long shippingDiscount = 0;
+        long totalGoods = catalogSubtotal + customSubtotal;
+
+        foreach (var v in vouchers.OrderBy(x => x.Group))
+        {
+            if (v.Group == VoucherGroup.Shipping)
+            {
+                long d = v.DiscountType == VoucherDiscountType.FixedVnd
+                    ? v.DiscountValue
+                    : (shippingFee * v.DiscountValue) / 100;
+                if (v.MaxDiscountVnd.HasValue) d = Math.Min(d, v.MaxDiscountVnd.Value);
+                shippingDiscount = Math.Min(shippingFee, shippingDiscount + d);
+            }
+            else
+            {
+                var baseAmt = v.AllowCustomItems ? totalGoods : catalogSubtotal;
+                var remainingBase = Math.Max(0, baseAmt - goodsDiscount);
+                long d = v.DiscountType == VoucherDiscountType.FixedVnd
+                    ? v.DiscountValue
+                    : (remainingBase * v.DiscountValue) / 100;
+                if (v.MaxDiscountVnd.HasValue) d = Math.Min(d, v.MaxDiscountVnd.Value);
+                goodsDiscount = Math.Min(totalGoods, goodsDiscount + Math.Min(d, remainingBase));
+            }
+        }
+        return (goodsDiscount, shippingDiscount);
+    }
+
+    private static bool HasMixedFulfillment(List<CheckoutLineSource> lines, CustomQuote? customQuote)
+    {
+        var hasStocked = lines.Any(i => i.Variant.AvailableQty > 0);
+        var hasDelayed = customQuote is not null || lines.Any(i => i.Variant.AvailableQty < i.Quantity);
         return hasStocked && hasDelayed;
     }
 
     private static (long ImmediateOnlineVnd, long CodBalanceVnd) ComputePaymentSplit(
-        StoreSettings s, Cart cart, CustomQuote? customQuote, long totalVnd, bool preferCod)
+        StoreSettings s, List<CheckoutLineSource> lines, CustomQuote? customQuote, long goodsDiscountVnd, long totalVnd, bool preferCod)
     {
+        long totalRawGoods = lines.Sum(i => i.UnitPriceVnd * i.Quantity) + (customQuote?.ItemPriceVnd ?? 0);
         long requiredDeposit = 0;
         if (customQuote is not null) requiredDeposit += customQuote.DepositRequiredVnd;
 
-        var backorderSubtotal = cart.Items
-            .Where(i => i.Variant.OnHandQty - i.Variant.ReservedQty < i.Quantity)
-            .Sum(i => i.Variant.PriceVnd * i.Quantity);
-        if (backorderSubtotal > 0)
+        bool hasStocked = false;
+        bool hasBackorder = false;
+
+        foreach (var line in lines)
         {
-            requiredDeposit += (backorderSubtotal * s.MadeToOrderDepositPercent) / 100;
+            var v = line.Variant;
+            var available = v.AvailableQty;
+            var isBackorder = available < line.Quantity;
+            if (isBackorder) hasBackorder = true;
+            else hasStocked = true;
+
+            var rawLine = line.UnitPriceVnd * line.Quantity;
+            var approxLineDiscount = totalRawGoods > 0 ? (goodsDiscountVnd * rawLine) / totalRawGoods : 0;
+            var netLine = Math.Max(0, rawLine - approxLineDiscount);
+
+            // Precedence: Variant override -> StoreSettings by line type (FixedPerUnit capped at netLine; % on netLine excl. shipping)
+            if (line.BulkAgreement is not null)
+            {
+                requiredDeposit += Math.Min(line.BulkAgreement.ProposedDepositVnd ?? 0, netLine);
+            }
+            else if (v.DepositModeOverride.HasValue)
+            {
+                requiredDeposit += v.DepositModeOverride.Value == DepositCalculationMode.FixedPerUnit
+                    ? Math.Min((v.DepositFixedVndOverride ?? 0) * line.Quantity, netLine)
+                    : (netLine * (v.DepositPercentOverride ?? 0)) / 100;
+            }
+            else if (isBackorder)
+            {
+                requiredDeposit += s.MadeToOrderDepositMode == DepositCalculationMode.FixedPerUnit
+                    ? Math.Min(s.MadeToOrderDepositFixedVnd * line.Quantity, netLine)
+                    : (netLine * s.MadeToOrderDepositPercent) / 100;
+            }
+            else
+            {
+                requiredDeposit += s.CatalogDepositMode == DepositCalculationMode.FixedPerUnit
+                    ? Math.Min(s.DefaultCatalogDepositFixedVnd * line.Quantity, netLine)
+                    : (netLine * s.DefaultCatalogDepositPercent) / 100;
+            }
         }
 
-        if (!preferCod || !s.CodEnabled)
+        requiredDeposit = Math.Min(requiredDeposit, totalVnd);
+
+        // Full online payment of confirmed total is ALWAYS available when preferCod == false
+        var codAllowedByType = s.CodEnabled
+            && (!hasStocked || s.CodAllowedForStocked)
+            && (!hasBackorder || s.CodAllowedForMadeToOrder)
+            && (customQuote is null || s.CodAllowedForCustom);
+
+        if (!preferCod || !codAllowedByType)
         {
-            // If custom shipping is estimate-only, collect deposit now if configured; otherwise full fixed amount
             return (totalVnd, 0);
         }
 
@@ -1031,7 +2695,7 @@ public sealed class CheckoutPaymentShippingService
         }
     }
 
-    private async Task<Order> LoadOrderFullAsync(Guid orderId, CancellationToken ct) =>
+    internal async Task<Order> LoadOrderFullAsync(Guid orderId, CancellationToken ct) =>
         await _db.Orders
             .Include(o => o.Items)
             .Include(o => o.Obligations)
@@ -1066,11 +2730,11 @@ public sealed class CheckoutPaymentShippingService
             o.CreatedAtUtc,
             o.Items.Select(i => new OrderItemDto(i.Id, i.VariantId, i.CustomRequestId, i.SkuSnapshot, i.ProductNameSnapshot, i.IsBackorder, i.IsCustom, i.Quantity, i.UnitPriceVnd, i.AllocatedDiscountVnd, i.NetLineTotalVnd)).ToList(),
             o.Obligations.OrderBy(ob => ob.CreatedAtUtc).Select(ToObligationDto).ToList(),
-            o.Shipments.OrderBy(s => s.CreatedAtUtc).Select(ToShipmentDto).ToList());
+            o.Shipments.OrderBy(s => s.CreatedAtUtc).Select(ToShipmentDto).ToList(), o.LargeQuantityRequestId, o.LargeQuantityProposalVersion, o.AgreedBulkLeadTimeDays);
 
     private static AfterSalesCaseDto ToCaseDto(AfterSalesCase c) =>
-        new(c.Id, c.OrderId, c.OpenedByUserId, c.Type, c.Status, c.Reason, c.InspectionPassed, c.StockRestored, c.ResolutionNotes, c.CreatedAtUtc);
+        new(c.Id, c.OrderId, c.OpenedByUserId, c.Type, c.Status, c.Reason, c.InspectionPassed, c.StockRestored, c.ResolutionNotes, c.CreatedAtUtc, c.OrderItemId, c.AffectedQty);
 
     private static RefundRecordDto ToRefundDto(RefundRecord r) =>
-        new(r.Id, r.OrderId, r.AfterSalesCaseId, r.IdempotencyKey, r.AmountVnd, r.Status, r.ExecutionMode, r.ExternalReference, r.CreatedAtUtc, r.ExecutedAtUtc);
+        new(r.Id, r.OrderId, r.AfterSalesCaseId, r.IdempotencyKey, r.AmountVnd, r.Status, r.ExecutionMode, r.ExternalReference, r.CreatedAtUtc, r.ExecutedAtUtc, r.ExecutionAttempt, r.LastFailureReason);
 }

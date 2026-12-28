@@ -26,6 +26,35 @@ public interface IPaymentProvider
     bool IsSimulated { get; }
     Task<PaymentQrResult> CreateQrIntentAsync(string paymentReference, long amountVnd, CancellationToken ct);
     bool VerifyWebhookSecret(string? suppliedAuthorizationHeader);
+
+    /// <summary>
+    /// Normalizes a provider-reported effective transfer timestamp into UTC.
+    /// Supports ISO-8601 with explicit offset OR SePay's official "yyyy-MM-dd HH:mm:ss" (VN +07:00).
+    /// Returns null if missing or ambiguous (callers must fail closed on O-S03).
+    /// </summary>
+    DateTimeOffset? NormalizeEffectiveTransferTimeUtc(string? rawTransactionDate)
+    {
+        if (string.IsNullOrWhiteSpace(rawTransactionDate)) return null;
+        var trimmed = rawTransactionDate.Trim();
+
+        // 1. Official SePay format: "yyyy-MM-dd HH:mm:ss" in Vietnam (+07:00)
+        if (DateTime.TryParseExact(trimmed, "yyyy-MM-dd HH:mm:ss",
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var vnLocal))
+        {
+            return new DateTimeOffset(vnLocal, TimeSpan.FromHours(7)).ToUniversalTime();
+        }
+
+        // 2. ISO-8601 with explicit offset or Z
+        if ((trimmed.Contains('Z', StringComparison.OrdinalIgnoreCase) || trimmed.Contains('+') || trimmed.LastIndexOf('-') > 7) &&
+            DateTimeOffset.TryParse(trimmed, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind, out var dto))
+        {
+            return dto.ToUniversalTime();
+        }
+
+        return null;
+    }
 }
 
 public sealed record ShippingQuoteRequest(
@@ -54,7 +83,8 @@ public interface IShippingProvider
     string ProviderName { get; }
     bool IsSimulated { get; }
     Task<ShippingQuoteResult> GetQuoteAsync(ShippingQuoteRequest request, CancellationToken ct);
-    Task<DispatchShipmentResult> CreateShipmentAsync(string orderNumber, ShippingQuoteRequest request, CancellationToken ct);
+    Task<DispatchShipmentResult> CreateShipmentAsync(string parcelReference, ShippingQuoteRequest request, CancellationToken ct);
+    Task<DispatchShipmentResult?> LookupShipmentByReferenceAsync(string parcelReference, CancellationToken ct);
 }
 
 public sealed record SentEmailRecord(string To, string Subject, string Body, DateTimeOffset SentAtUtc, bool IsSimulated);
@@ -88,15 +118,52 @@ public sealed class SimulationFaultInjector
 {
     public bool FailPayment { get; set; }
     public bool FailShipping { get; set; }
+    public bool FailShippingAfterExternalAccept { get; set; }
     public bool FailEmail { get; set; }
+    public bool FailEmailAfterExternalAccept { get; set; }
     public bool FailAi { get; set; }
 
     public void Reset()
     {
         FailPayment = false;
         FailShipping = false;
+        FailShippingAfterExternalAccept = false;
         FailEmail = false;
+        FailEmailAfterExternalAccept = false;
         FailAi = false;
+    }
+}
+
+/// <summary>
+/// Independent external provider simulator store (persisted outside PostgreSQL transactions & DB backups)
+/// so dispatch failpoint, unknown-effect reconciliation, and cross-DB restore drills verify real external state.
+/// </summary>
+public sealed record ObservedCarrierStatus(string Id, string TrackingCode, Decorex.Api.Domain.Enums.ShipmentStatus Status, DateTimeOffset OccurredAtUtc);
+
+public sealed class ExternalSimulatorStore
+{
+    private int _createShipmentCallCount;
+    private int _lookupShipmentCallCount;
+
+    public ConcurrentDictionary<string, DispatchShipmentResult> ShipmentsByParcelRef { get; } = new(StringComparer.Ordinal);
+    public ConcurrentDictionary<string, ObservedCarrierStatus> VerifiedCarrierEvents { get; } = new(StringComparer.Ordinal);
+    public ConcurrentDictionary<string, Decorex.Api.Contracts.SePayWebhookPayload> VerifiedPaymentEvents { get; } = new(StringComparer.Ordinal);
+    public ConcurrentDictionary<string, long> VerifiedBankReceiptsByTxId { get; } = new(StringComparer.Ordinal);
+
+    public int CreateShipmentCallCount => Volatile.Read(ref _createShipmentCallCount);
+    public int LookupShipmentCallCount => Volatile.Read(ref _lookupShipmentCallCount);
+
+    public void IncrementCreateShipmentCall() => Interlocked.Increment(ref _createShipmentCallCount);
+    public void IncrementLookupShipmentCall() => Interlocked.Increment(ref _lookupShipmentCallCount);
+
+    public void Reset()
+    {
+        ShipmentsByParcelRef.Clear();
+        VerifiedBankReceiptsByTxId.Clear();
+        VerifiedPaymentEvents.Clear();
+        VerifiedCarrierEvents.Clear();
+        Interlocked.Exchange(ref _createShipmentCallCount, 0);
+        Interlocked.Exchange(ref _lookupShipmentCallCount, 0);
     }
 }
 
@@ -147,10 +214,12 @@ public sealed class LocalSimulationPaymentAdapter : IPaymentProvider
 public sealed class LocalSimulationGhnAdapter : IShippingProvider
 {
     private readonly SimulationFaultInjector _faults;
+    private readonly ExternalSimulatorStore _store;
 
-    public LocalSimulationGhnAdapter(SimulationFaultInjector faults)
+    public LocalSimulationGhnAdapter(SimulationFaultInjector faults, ExternalSimulatorStore store)
     {
         _faults = faults;
+        _store = store;
     }
 
     public string ProviderName => "GHN-LocalSimulation";
@@ -178,20 +247,40 @@ public sealed class LocalSimulationGhnAdapter : IShippingProvider
             DateTimeOffset.UtcNow.AddMinutes(30)));
     }
 
-    public Task<DispatchShipmentResult> CreateShipmentAsync(string orderNumber, ShippingQuoteRequest request, CancellationToken ct)
+    public Task<DispatchShipmentResult> CreateShipmentAsync(string parcelReference, ShippingQuoteRequest request, CancellationToken ct)
     {
         if (_faults.FailShipping)
         {
             throw new ExternalProviderException(ProviderName, "Simulated GHN dispatch API outage.");
         }
 
+        _store.IncrementCreateShipmentCall();
         var quote = GetQuoteAsync(request, ct).Result;
-        var tracking = $"GHN-SIM-{orderNumber}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
-        return Task.FromResult(new DispatchShipmentResult(
-            ProviderName,
-            IsSimulated: true,
-            tracking,
-            quote.FeeVnd));
+        var result = _store.ShipmentsByParcelRef.GetOrAdd(parcelReference, key =>
+        {
+            var tracking = $"GHN-SIM-{key}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
+            return new DispatchShipmentResult(ProviderName, IsSimulated: true, tracking, quote.FeeVnd);
+        });
+
+        // Failpoint: external carrier ACCEPTED shipment, but response timed out before caller received ack!
+        if (_faults.FailShippingAfterExternalAccept)
+        {
+            throw new ExternalProviderException(ProviderName, "Simulated network timeout after GHN accepted parcel creation (unknown external effect).");
+        }
+
+        return Task.FromResult(result);
+    }
+
+    public Task<DispatchShipmentResult?> LookupShipmentByReferenceAsync(string parcelReference, CancellationToken ct)
+    {
+        if (_faults.FailShipping)
+        {
+            throw new ExternalProviderException(ProviderName, "Simulated GHN lookup API outage.");
+        }
+
+        _store.IncrementLookupShipmentCall();
+        _store.ShipmentsByParcelRef.TryGetValue(parcelReference, out var found);
+        return Task.FromResult(found);
     }
 }
 
@@ -213,8 +302,11 @@ public sealed class LocalSimulationEmailAdapter : IEmailSender
         {
             throw new ExternalProviderException("Email-LocalSimulation", "Simulated SMTP delivery failure.");
         }
-
-        _sent.Enqueue(new SentEmailRecord(toEmail, subject, body, DateTimeOffset.UtcNow, true));
+        _sent.Enqueue(new SentEmailRecord(toEmail, subject, body, DateTimeOffset.UtcNow, IsSimulated: true));
+        if (_faults.FailEmailAfterExternalAccept)
+        {
+            throw new ExternalProviderException("Email-LocalSimulation", "Simulated SMTP timeout after sink accept (ambiguous external delivery).");
+        }
         return Task.CompletedTask;
     }
 
@@ -285,15 +377,24 @@ public static class ProductionSafetyGuard
             providerSection["AiMode"]
         };
 
-        if (modes.Any(m => string.Equals(m, "LocalSimulation", StringComparison.OrdinalIgnoreCase)))
+        if (modes.Any(m => string.IsNullOrWhiteSpace(m) || string.Equals(m, "LocalSimulation", StringComparison.OrdinalIgnoreCase)))
         {
-            throw new InvalidOperationException("FATAL: LocalSimulation adapters are strictly blocked in Production.");
+            throw new InvalidOperationException("FATAL: Production provider modes must be explicitly configured and cannot use simulation.");
         }
 
         var jwtKey = config["Jwt:SigningKey"] ?? string.Empty;
         if (jwtKey.Length < 32 || jwtKey.Contains("dev-only", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException("FATAL: A strong production Jwt:SigningKey (>=32 chars) is required.");
+        }
+
+        // Wave 3D: Explicit cross-instance SignalR revocation guard (ActiveHubConnectionRegistry is process-local!)
+        var signalRTopology = config["SignalR:DeploymentTopology"] ?? string.Empty;
+        if (!string.Equals(signalRTopology, "SingleInstance", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "FATAL: Multi-instance Production requires a distributed SignalR backplane + cross-instance revocation pub/sub. " +
+                "Set SignalR:DeploymentTopology=SingleInstance ONLY when deploying a single API instance.");
         }
     }
 }

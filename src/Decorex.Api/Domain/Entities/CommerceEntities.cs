@@ -23,6 +23,10 @@ public class Order
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public string OrderNumber { get; set; } = string.Empty;
+    public Guid? LargeQuantityRequestId { get; set; }
+    public int? LargeQuantityProposalVersion { get; set; }
+    public int? AgreedBulkLeadTimeDays { get; set; }
+    public string? RequestFingerprint { get; set; }
     public string CustomerId { get; set; } = string.Empty;
     public OrderStatus Status { get; set; } = OrderStatus.PendingPayment;
     public DeliveryMode DeliveryMode { get; set; } = DeliveryMode.Combined;
@@ -41,7 +45,10 @@ public class Order
     // Integer VND financial totals
     public long SubtotalVnd { get; set; }
     public long VoucherDiscountVnd { get; set; }
+    public long ShippingVoucherDiscountVnd { get; set; }
     public string? AppliedVoucherCode { get; set; }
+    public string? AppliedVoucherCodesJson { get; set; }
+    public string? IdempotencyKey { get; set; }
     public long AgreedShippingFeeVnd { get; set; }
     public long TotalAmountVnd { get; set; }
     public long PaidAmountVnd { get; set; }
@@ -94,6 +101,8 @@ public class PaymentTransaction
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid? OrderId { get; set; }
+    // Derived unallocated balance, not a second external bank receipt.
+    public Guid? ParentPaymentTransactionId { get; set; }
     public string ProviderName { get; set; } = "LocalSimulation";
     public string ProviderTransactionId { get; set; } = string.Empty;
     public string PaymentReference { get; set; } = string.Empty;
@@ -141,6 +150,25 @@ public class Shipment
     public DateTimeOffset? DispatchedAtUtc { get; set; }
     public DateTimeOffset? DeliveredAtUtc { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+    // P0 #3: Per-shipment address override (for split orders where only undispatched waves are amended)
+    public string? OverrideRecipientName { get; set; }
+    public string? OverrideRecipientPhone { get; set; }
+    public string? OverrideProvinceCode { get; set; }
+    public string? OverrideWardCode { get; set; }
+    public string? OverrideStreetLine { get; set; }
+    // P0 #3: Manual alternate carrier explicit quote + customer consent
+    public string? ManualQuoteCarrierName { get; set; }
+    public long? ManualQuoteFeeVnd { get; set; }
+    public string? ManualQuoteNotes { get; set; }
+    public bool ManualQuoteCustomerApproved { get; set; }
+    public DateTimeOffset? ManualQuoteProposedAtUtc { get; set; }
+    public DateTimeOffset? ManualQuoteApprovedAtUtc { get; set; }
+    // Wave 3B: Per-parcel durable dispatch intent (never share orderNumber across split parcels!)
+    public string? ClientParcelReference { get; set; }
+    public DispatchIntentState DispatchIntentState { get; set; } = DispatchIntentState.None;
+    public int DispatchAttemptCount { get; set; }
+    public DateTimeOffset? DispatchInitiatedAtUtc { get; set; }
+    public string? LastExternalError { get; set; }
     public List<ShipmentEvent> Events { get; set; } = new();
 }
 
@@ -171,16 +199,56 @@ public class CodRemittance
     public DateTimeOffset RemittedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }
 
+public class AddressAmendmentRequest
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid OrderId { get; set; }
+    public Guid? TargetShipmentId { get; set; }
+    public int VersionNumber { get; set; } = 1;
+    public string RequestedByCustomerId { get; set; } = string.Empty;
+    public string AffectedShipmentIdsJson { get; set; } = "[]";
+    public string PreviousAddressSnapshotJson { get; set; } = "{}";
+    public string NewRecipientName { get; set; } = string.Empty;
+    public string NewRecipientPhone { get; set; } = string.Empty;
+    public string NewProvinceCode { get; set; } = string.Empty;
+    public string NewWardCode { get; set; } = string.Empty;
+    public string NewStreetLine { get; set; } = string.Empty;
+    public long ShippingFeeDeltaVnd { get; set; }
+    public string Status { get; set; } = "PendingSellerReview"; // PendingSellerReview, AwaitingCustomerApproval, Approved, Rejected, DeclinedByCustomer, Expired
+    public string? SellerNotes { get; set; }
+    public DateTimeOffset? ReviewedAtUtc { get; set; }
+    public DateTimeOffset? CustomerResponseDeadlineUtc { get; set; }
+    public bool? CustomerAccepted { get; set; }
+    public DateTimeOffset? CustomerRespondedAtUtc { get; set; }
+    public Guid? DeltaObligationId { get; set; }
+    public Guid? DecreaseRefundId { get; set; }
+    public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+}
+
 public class AfterSalesCase
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid OrderId { get; set; }
+    public Guid? OrderItemId { get; set; }
+    public int AffectedQty { get; set; } = 1;
     public string OpenedByUserId { get; set; } = string.Empty;
     public AfterSalesType Type { get; set; }
     public AfterSalesStatus Status { get; set; } = AfterSalesStatus.Open;
+    public FeeResponsibility FeeResponsibility { get; set; } = FeeResponsibility.SellerFault;
     public string Reason { get; set; } = string.Empty;
     public bool InspectionPassed { get; set; }
     public bool StockRestored { get; set; }
+    public DateTimeOffset? ReturnReceivedAtUtc { get; set; }
+    public Guid? ReplacementVariantId { get; set; }
+    public long? ReplacementUnitPriceVnd { get; set; }
+    public long SellerDiscountVnd { get; set; }
+    public long OldItemCreditVnd { get; set; }
+    public long PriceDeltaVnd { get; set; }
+    public Guid? DeltaObligationId { get; set; }
+    public bool? CustomerAcceptedExchangeQuote { get; set; }
+    public int ExchangeQuoteVersion { get; set; }
+    public string? ExchangeQuoteHistoryJson { get; set; }
+    public DateTimeOffset? ReplacementDispatchedAtUtc { get; set; }
     public DateOnly? ProposedNewDeadline { get; set; }
     public bool? CustomerAcceptedDelay { get; set; }
     public string? ResolutionNotes { get; set; }
@@ -201,4 +269,6 @@ public class RefundRecord
     public string ApprovedByUserId { get; set; } = string.Empty;
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? ExecutedAtUtc { get; set; }
+    public int ExecutionAttempt { get; set; } = 1;
+    public string? LastFailureReason { get; set; }
 }

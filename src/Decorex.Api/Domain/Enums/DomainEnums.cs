@@ -104,6 +104,7 @@ public enum AfterSalesType
 {
     Cancellation,
     Return,
+    Exchange,
     Complaint,
     DeliveryDispute,
     DeadlineDelay
@@ -125,7 +126,9 @@ public enum RefundStatus
     Approved,
     Executed,
     Reconciled,
-    Rejected
+    Rejected,
+    Failed,
+    Unknown
 }
 
 public enum PolicyAuthorityScope
@@ -144,7 +147,9 @@ public enum VoucherDiscountType
 public enum MediaAccessScope
 {
     PublicCatalog,
+    PublicAvatar,
     PrivateCustomRequest,
+    PrivateSupportChat,
     PrivateAfterSales,
     PrivateShipmentProof,
     PublicReview
@@ -155,4 +160,72 @@ public enum ItemPreparationStatus
     Pending,
     InProgress,
     ReadyToShip
+}
+
+public enum DepositCalculationMode
+{
+    Percentage,
+    FixedPerUnit
+}
+
+public enum DispatchIntentState
+{
+    None = 0,
+    PendingExternal = 1,
+    Confirmed = 2,
+    UnknownExternal = 3
+}
+
+public enum OutboxStatus
+{
+    Pending = 0,
+    Claimed = 1,
+    Dispatched = 2,
+    AmbiguousExternal = 3,
+    DeadLettered = 4,
+    Suppressed = 5
+}
+
+public enum VoucherGroup
+{
+    ProductPromotion,
+    AccountBenefit,
+    Shipping
+}
+
+public enum InventoryMovementType
+{
+    InitialStock,
+    Reserve,
+    Release,
+    Commit,
+    Dispatch,
+    Restock,
+    Adjust
+}
+
+public enum SupportThreadStatus
+{
+    Open,
+    Resolved
+}
+
+public enum AmendmentProposalStatus
+{
+    PendingCustomerApproval,
+    Accepted,
+    Rejected,
+    Expired
+}
+
+public enum FeeResponsibility
+{
+    SellerFault,
+    CustomerVoluntary
+}
+
+public enum LeaderboardPeriodType
+{
+    Weekly,
+    Monthly
 }

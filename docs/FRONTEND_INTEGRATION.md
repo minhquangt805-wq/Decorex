@@ -9,7 +9,7 @@ This guide provides everything a frontend developer needs to clone `Decorex`, ru
 ## 1. Quick Start (Clean Clone → Running API)
 
 ```bash
-git clone https://github.com/minhquangt805-wq/Decorex.git
+git clone --branch feat/core-verified-handover https://github.com/minhquangt805-wq/Decorex.git
 cd Decorex
 
 # 1. Start PostgreSQL 16 via Docker Compose
@@ -59,10 +59,11 @@ export const api = createClient<paths>({
 
 The backend supports **both** authentication strategies via a smart policy scheme:
 
-1. **JWT Bearer (`Authorization: Bearer <accessToken>`)** — returned by `POST /api/v1/auth/login` and `POST /api/v1/auth/register`. Ideal for Next.js Route Handlers (BFF), Swagger UI, and automated tests.
+1. **JWT Bearer (`Authorization: Bearer <accessToken>`)** — returned by `POST /api/v1/auth/login` and `POST /api/v1/auth/verify-email` after successful verification. Registration returns an OTP challenge, not an authenticated session. Ideal for Next.js Route Handlers (BFF), Swagger UI, and automated tests.
 2. **ASP.NET Core Identity HttpOnly Cookie (`decorex.auth`, `SameSite=Lax`)** — issued automatically when `issueCookie: true` (default) on `POST /api/v1/auth/login`. Cleared via `POST /api/v1/auth/logout`.
 
 - **Development CORS:** Configured in `appsettings.Development.json` (`Cors:AllowedOrigins`) for `http://localhost:3000` and `http://127.0.0.1:3000` with `AllowCredentials()`.
+- **Cookie mutation:** fetch `GET /api/v1/auth/csrf-token`; send its `requestToken` as the `X-CSRF-TOKEN` header for authenticated unsafe HTTP requests, retain cookies, and reacquire after authentication changes.
 - **Important:** Never expose or persist JWTs in insecure storage in production; prefer Next.js BFF or `HttpOnly` cookies.
 
 ### Development-Only Seed Accounts (Blocked in Production)
@@ -163,3 +164,17 @@ Paginated endpoints (`GET /api/v1/catalog/products`, `GET /api/v1/orders`, `GET 
 | Verified Reviews, Membership Tiers, Vouchers, Masked Leaderboard, Notifications, CMS, Policies, Analytics, Audit | **Implemented & Tested** | `PolicyAuthorityScope` enforced server-side |
 | Free Read-Only AI Support | **Simulated (`LocalSimulation`)** | Read-only; no live AI API key configured yet |
 | Visual Frontend (Next.js / React / TypeScript) | **Deferred** | To be built separately against this backend foundation |
+
+
+## Core handover additions
+
+Use the exported `openapi/openapi.v1.json` (168 paths, 209 schemas), not a previous UI prototype schema. The Navidad/Noël visual reference remains separate.
+
+- Registration: fetch current mandatory policy versions, register with explicit acceptances, then `verify-email` with six-digit code. `devVerificationOtp` exists only in simulation; never expect it with live SMTP. Honor resend cooldown, expiry and MFA challenges.
+- Policy reacceptance: use the actual effective version and `contentHashSha256`; draft or stale acceptance cannot authorize new checkout. Show the remediation route while preserving selection.
+- Order creation: reuse the same `idempotencyKey` only for the exact same checkout payload. Treat conflict as a state change, not permission to silently retry a modified order.
+- Large quantity requests: accepted proposal version must match `expectedLargeQuantityProposalVersion`; pricing, capacity and payment amounts are server-owned. No stock allocation before confirmed conversion.
+- Exchange: send the `expectedQuoteVersion` displayed to the customer; return cases require the specific `orderItemId` and `affectedQty`. Show refund pending/approved/unknown/failed as distinct from executed.
+- Reviews: upload correct scoped media and send `mediaIds`; private custom evidence requires explicit public consent. Never link raw private upload URLs into a public product card.
+- Membership: `currentTierCode` is a finalized assignment; `tierAssessmentPending` distinguishes the transition window from current spend progress. Zero-score inherited ranks do not earn rewards.
+- Local providers are simulations; live bank polling, carrier status ingest, SMTP/AI activation and legal/production gates are not implied by this branch. See `DOT_ACCEPTANCE_STATUS.md`.

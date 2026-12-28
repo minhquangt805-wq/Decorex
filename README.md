@@ -1,8 +1,8 @@
-# Handmade Wool/Crochet Commerce — Feature-Complete Backend (`v0.2.0-backend-complete`)
+# Decorex — Core-only backend handover
 
 **Stack:** ASP.NET Core Web API (.NET 10) · PostgreSQL 16 · Entity Framework Core 10 · ASP.NET Core Identity · SignalR · xUnit · Modular Monolith  
 **Future Frontend:** Next.js + React + TypeScript (visual UI intentionally deferred; **no Blazor**)  
-**Status:** Feature-complete, UI-independent backend verified with **10/10 PostgreSQL E2E tests, 0 build warnings, 0 NuGet CVEs**, and clean-clone TypeScript OpenAPI codegen (`openapi/openapi.v1.json`). Real external provider verification (GHN/SePay/SMTP/Free AI) remains explicitly gated on credentials at Gate G4.
+**Status:** Local/simulation core handover: 88/88 PostgreSQL integration tests passed independently in Debug and Release; see [independent acceptance evidence](docs/DOT_ACCEPTANCE_STATUS.md). This branch contains no visual frontend. Real external provider verification (GHN/SePay/SMTP/AI), production policy/retention approvals, hosting and off-host disaster recovery are separate blocked gates. Test counts alone do not establish complete specification coverage.
 
 ---
 
@@ -10,7 +10,7 @@
 
 ```bash
 # 1. Clone repository
-git clone https://github.com/minhquangt805-wq/Decorex.git
+git clone --branch feat/core-verified-handover https://github.com/minhquangt805-wq/Decorex.git
 cd Decorex
 
 # 2. Start PostgreSQL 16 locally
