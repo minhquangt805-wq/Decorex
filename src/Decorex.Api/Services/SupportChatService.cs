@@ -68,8 +68,11 @@ public sealed class SupportChatService
         return new SupportMessagePageDto(conv.Id, page.Select(ToMessageDto).ToList(), nextCursor, hasMore);
     }
 
-    public async Task<SupportMessageDto> SendMessageAsync(
-        Guid conversationId, string userId, string role, SendSupportMessageRequest req, CancellationToken ct)
+    public Task<SupportMessageDto> SendMessageAsync(Guid conversationId, string userId, string role, SendSupportMessageRequest req, CancellationToken ct) =>
+        SendMessageCoreAsync(conversationId, userId, role, req, false, ct);
+
+    private async Task<SupportMessageDto> SendMessageCoreAsync(
+        Guid conversationId, string userId, string role, SendSupportMessageRequest req, bool fromAiEscalation, CancellationToken ct)
     {
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
         await AcquireThreadLockAsync(conversationId, ct);
@@ -83,13 +86,17 @@ public sealed class SupportChatService
             if (existing is not null)
             {
                 var expected = (req.AttachmentMediaIds ?? new List<Guid>()).Distinct().OrderBy(x => x).ToList();
-                if (existing.SenderUserId != userId || existing.Body != req.Body.Trim() || !ToMessageDto(existing).AttachmentMediaIds.OrderBy(x => x).SequenceEqual(expected) ||
+                if (existing.SenderUserId != userId || existing.IsFromAiEscalation != fromAiEscalation || existing.Body != req.Body.Trim() || !ToMessageDto(existing).AttachmentMediaIds.OrderBy(x => x).SequenceEqual(expected) ||
                     existing.RelatedOrderId != req.RelatedOrderId || existing.RelatedCustomRequestId != req.RelatedCustomRequestId || existing.RelatedAfterSalesCaseId != req.RelatedAfterSalesCaseId)
                     throw new DomainException("CLIENT_MESSAGE_ID_CONFLICT", "Message ID already identifies a different committed message.", StatusCodes.Status409Conflict);
                 return ToMessageDto(existing);
             }
         }
 
+        if ((req.RelatedOrderId.HasValue && !await _db.Orders.AnyAsync(o => o.Id == req.RelatedOrderId && o.CustomerId == conv.CustomerId, ct)) ||
+            (req.RelatedCustomRequestId.HasValue && !await _db.CustomDesignRequests.AnyAsync(r => r.Id == req.RelatedCustomRequestId && r.CustomerId == conv.CustomerId, ct)) ||
+            (req.RelatedAfterSalesCaseId.HasValue && !await (from c in _db.AfterSalesCases join o in _db.Orders on c.OrderId equals o.Id where c.Id == req.RelatedAfterSalesCaseId && o.CustomerId == conv.CustomerId select c.Id).AnyAsync(ct)))
+            throw new DomainException("INVALID_SUPPORT_RESOURCE", "Linked support resources must belong to this conversation customer.", StatusCodes.Status403Forbidden);
         var attachments = (req.AttachmentMediaIds ?? new List<Guid>()).Distinct().ToList();
         if (attachments.Count > MaxAttachmentsPerMessage) throw new DomainException("TOO_MANY_ATTACHMENTS", "At most 10 images per message.");
         await PrivateMediaBinding.BindAsync(_db, attachments, userId, conv.Id, MediaAccessScope.PrivateSupportChat, true, ct);
@@ -105,11 +112,13 @@ public sealed class SupportChatService
             RelatedOrderId = req.RelatedOrderId,
             RelatedCustomRequestId = req.RelatedCustomRequestId,
             RelatedAfterSalesCaseId = req.RelatedAfterSalesCaseId,
+            IsFromAiEscalation = fromAiEscalation,
             SentAtUtc = now
         };
         _db.SupportMessages.Add(msg);
         conv.LastMessageAtUtc = now;
         conv.UpdatedAtUtc = now;
+        conv.Status = SupportThreadStatus.Open;
         if (role == AppRoles.Customer) conv.CustomerLastReadAtUtc = now;
         else if (role == AppRoles.Seller) conv.SellerLastReadAtUtc = now;
 
@@ -157,46 +166,13 @@ public sealed class SupportChatService
                 StatusCodes.Status400BadRequest);
         }
 
-        var convDto = await GetOrCreateMySupportConversationAsync(customerId, ct);
-        await using var tx = await _db.Database.BeginTransactionAsync(ct);
-        await AcquireThreadLockAsync(convDto.Id, ct);
-        var conv = await _db.SupportConversations.FindAsync(new object[] { convDto.Id }, ct)!;
-
-        if (!string.IsNullOrWhiteSpace(req.ClientMessageId))
-        {
-            var existing = await _db.SupportMessages.FirstOrDefaultAsync(
-                m => m.ConversationId == conv!.Id && m.ClientMessageId == req.ClientMessageId.Trim(), ct);
-            if (existing is not null) return ToMessageDto(existing);
-        }
-
-        var now = DateTimeOffset.UtcNow;
         var body = string.IsNullOrWhiteSpace(req.CustomerNote)
             ? $"[AI Escalation Summary]\n{req.SelectedTranscriptSummary.Trim()}"
             : $"[AI Escalation Summary]\n{req.SelectedTranscriptSummary.Trim()}\n\n[Customer Note]\n{req.CustomerNote.Trim()}";
-
-        var msg = new SupportMessage
-        {
-            ConversationId = conv!.Id,
-            SenderUserId = customerId,
-            SenderRole = AppRoles.Customer,
-            Body = body,
-            ClientMessageId = string.IsNullOrWhiteSpace(req.ClientMessageId) ? null : req.ClientMessageId.Trim(),
-            IsFromAiEscalation = true,
-            SentAtUtc = now
-        };
-        _db.SupportMessages.Add(msg);
-        conv.LastMessageAtUtc = now;
-        conv.UpdatedAtUtc = now;
-        conv.CustomerLastReadAtUtc = now;
-        await CommerceNotifications.ToCounterpartyAsync(_db, AppRoles.Customer, customerId, "N04", msg.Id.ToString(),
-            "SupportConversation", conv.Id.ToString(), $"/account/support/{conv.Id}", $"/seller/support/{conv.Id}",
-            "Khách hàng cần hỗ trợ", "Customer requested support", CommerceNotifications.EmailMode.Optional, ct);
-        await _db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
-
-        var dto = ToMessageDto(msg);
-        await _hub.Clients.Group($"support:{conv.Id}").SendAsync("SupportMessageReceived", dto, ct);
-        return dto;
+        if (body.Length > 4000) throw new DomainException("MESSAGE_TOO_LONG", "The selected summary and note must fit within 4000 characters.");
+        var convDto = await GetOrCreateMySupportConversationAsync(customerId, ct);
+        return await SendMessageCoreAsync(convDto.Id, customerId, AppRoles.Customer,
+            new SendSupportMessageRequest(body, req.SelectedAttachmentMediaIds, req.ClientMessageId, req.RelatedOrderId, req.RelatedCustomRequestId, req.RelatedAfterSalesCaseId), true, ct);
     }
 
     /// <summary>

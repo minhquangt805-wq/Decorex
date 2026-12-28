@@ -469,31 +469,48 @@ public sealed class EngagementAndSupportService
     }
 
     // --- Read-only Free AI Support ---
-    public async Task<AiSupportQueryResponse> AskAiSupportAsync(AiSupportQueryRequest req, CancellationToken ct)
+    public async Task<AiSupportQueryResponse> AskAiSupportAsync(AiSupportQueryRequest req, string? userId, bool isCustomer, CancellationToken ct)
     {
-        var settings = await _db.StoreSettings.FirstOrDefaultAsync(ct);
-        if (settings is null || !settings.FreeAiAssistantEnabled || settings.AiProviderMode is "Disabled" or "SandboxPendingCredentials")
+        var isEn = string.Equals(req.Language, "en", StringComparison.OrdinalIgnoreCase);
+        // Authenticated order facts are answered locally, never transmitted to the external language model.
+        if (req.OrderId.HasValue)
         {
-            return new AiSupportQueryResponse(
-                Enabled: false,
-                ProviderName: "Disabled",
-                IsSimulated: false,
-                IsReadOnly: true,
-                Answer: req.Language == "en"
-                    ? "AI assistant is currently disabled by the store. Please check our FAQ or contact the Seller directly."
-                    : "Trợ lý AI hiện đang tắt. Vui lòng xem mục Hỏi đáp hoặc liên hệ trực tiếp với Tiệm.",
-                CitedSources: new[] { "FallbackFaq" });
+            if (string.IsNullOrWhiteSpace(userId)) throw new DomainException("AUTHENTICATION_REQUIRED", "Sign in before asking about an order.", StatusCodes.Status401Unauthorized);
+            if (!isCustomer) throw new UnauthorizedAccessException("Only the owning customer may ask about a private order.");
+            var order = await _db.Orders.AsNoTracking().Where(o => o.Id == req.OrderId && o.CustomerId == userId)
+                .Select(o => new { o.Status, o.PaidAmountVnd, o.TotalAmountVnd, o.RefundedAmountVnd }).SingleOrDefaultAsync(ct)
+                ?? throw new KeyNotFoundException("Order not found.");
+            var answer = isEn ? $"Verified order status: {order.Status}. Paid: {order.PaidAmountVnd:N0} VND. Outstanding: {Math.Max(0, order.TotalAmountVnd-order.PaidAmountVnd):N0} VND. Executed refunds: {order.RefundedAmountVnd:N0} VND. This is a read-only view; no action was taken."
+                : $"Trạng thái đơn đã xác minh: {order.Status}. Đã ghi nhận: {order.PaidAmountVnd:N0} VND. Còn phải trả: {Math.Max(0, order.TotalAmountVnd-order.PaidAmountVnd):N0} VND. Đã thực hiện hoàn tiền: {order.RefundedAmountVnd:N0} VND. Không thay đổi đơn hàng.";
+            return new AiSupportQueryResponse(true, "LocalVerifiedOrderFacts", false, true, answer, new[] { $"/account/orders/{req.OrderId}" });
         }
-
-        var catalogContext = await _db.Products
-            .Where(p => p.IsPublished)
-            .OrderByDescending(p => p.CreatedAtUtc)
-            .Take(5)
-            .Select(p => req.Language == "en" ? p.NameEn : p.NameVi)
-            .ToListAsync(ct);
-
-        var ans = await _ai.AnswerCustomerQuestionAsync(req.Question, req.Language, catalogContext, ct);
-        return new AiSupportQueryResponse(true, ans.ProviderName, ans.IsSimulated, ans.IsReadOnly, ans.Answer, ans.CitedSources);
+        var faq = await _db.CmsBlocks.AsNoTracking().Where(b => b.IsPublished && b.Key.StartsWith("faq"))
+            .OrderBy(b => b.Key).Take(5).ToListAsync(ct);
+        var policies = await ListPoliciesAsync(false, ct);
+        var fallback = faq.Count == 0
+            ? (isEn ? "Please view our published policies or contact the Seller. No order or payment has been modified." : "Vui lòng xem chính sách công khai hoặc liên hệ Tiệm. Không có đơn hàng hay giao dịch nào bị thay đổi.")
+            : string.Join("\n", faq.Select(f => $"{(isEn && !string.IsNullOrWhiteSpace(f.TitleEn) ? f.TitleEn : f.TitleVi)}: {(isEn && !string.IsNullOrWhiteSpace(f.BodyEn) ? f.BodyEn : f.BodyVi)}"));
+        AiSupportQueryResponse Fallback(string provider) => new(false, provider, false, true, fallback, faq.Select(f => $"CMS:{f.Key}").Append("/policies").ToArray());
+        var settings = await _db.StoreSettings.AsNoTracking().FirstOrDefaultAsync(ct);
+        if (settings is null || !settings.FreeAiAssistantEnabled || _ai.ProviderName == "Disabled" || settings.AiProviderMode is "Disabled" or "SandboxPendingCredentials")
+            return Fallback("Disabled");
+        if (!_ai.IsSimulated && !req.ConsentToExternalAi)
+            return Fallback("ExternalAiConsentRequired");
+        var catalogContext = await _db.Products.AsNoTracking().Where(p => p.IsPublished)
+            .OrderByDescending(p => p.CreatedAtUtc).Take(5)
+            .Select(p => isEn && p.NameEn != "" ? p.NameEn : p.NameVi).ToListAsync(ct);
+        catalogContext.AddRange(faq.Select(f => $"FAQ {f.Key}: {(isEn && f.BodyEn != "" ? f.BodyEn : f.BodyVi)}"));
+        catalogContext.AddRange(policies.Take(5).Select(p => $"Policy {p.Slug}: {(isEn && p.ContentEn != "" ? p.ContentEn : p.ContentVi)}"));
+        var context = catalogContext.Select(s => s.Length > 1600 ? s[..1600] : s).ToArray();
+        try
+        {
+            var ans = await _ai.AnswerCustomerQuestionAsync(req.Question, req.Language, context, ct);
+            return new AiSupportQueryResponse(true, ans.ProviderName, ans.IsSimulated, true, ans.Answer,
+                faq.Select(f => $"CMS:{f.Key}").Concat(policies.Take(5).Select(p => $"/policies/{p.Slug}")).Append("/catalog/products").ToArray());
+        }
+        catch (ExternalProviderException) { return Fallback("ProviderUnavailable"); }
+        catch (HttpRequestException) { return Fallback("ProviderUnavailable"); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return Fallback("ProviderUnavailable"); }
     }
 
     private static string MaskName(string name)

@@ -9383,6 +9383,14 @@
           "language": {
             "type": "string",
             "nullable": true
+          },
+          "orderId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "consentToExternalAi": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -9844,6 +9852,14 @@
               "type": "string"
             },
             "nullable": true
+          },
+          "confirmedShippingFeeVnd": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unconfirmedShippingEstimateVnd": {
+            "type": "integer",
+            "format": "int64"
           }
         },
         "additionalProperties": false
@@ -10782,6 +10798,29 @@
           },
           "clientMessageId": {
             "type": "string",
+            "nullable": true
+          },
+          "selectedAttachmentMediaIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "nullable": true
+          },
+          "relatedOrderId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "relatedCustomRequestId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "relatedAfterSalesCaseId": {
+            "type": "string",
+            "format": "uuid",
             "nullable": true
           }
         },
@@ -12019,6 +12058,11 @@
           "agreedBulkLeadTimeDays": {
             "type": "integer",
             "format": "int32",
+            "nullable": true
+          },
+          "unconfirmedShippingEstimateVnd": {
+            "type": "integer",
+            "format": "int64",
             "nullable": true
           }
         },
@@ -13992,7 +14036,8 @@
           },
           "sellerVarianceVnd": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "nullable": true
           },
           "codExpectedVnd": {
             "type": "integer",

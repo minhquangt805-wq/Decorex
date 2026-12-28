@@ -51,7 +51,7 @@ public sealed record CheckoutPreviewResponse(
     bool IsShippingSimulated,
     DateTimeOffset ShippingQuoteExpiresAtUtc,
     long ShippingVoucherDiscountVnd = 0,
-    IReadOnlyList<string>? AppliedVoucherCodes = null);
+    IReadOnlyList<string>? AppliedVoucherCodes = null, long ConfirmedShippingFeeVnd = 0, long UnconfirmedShippingEstimateVnd = 0);
 
 public sealed record SuggestedVoucherComboDto(
     IReadOnlyList<string> SuggestedVoucherCodes,
@@ -106,7 +106,7 @@ public sealed record ShipmentDto(
     ShipmentStatus Status,
     long AgreedCustomerFeeVnd,
     long? ActualCarrierFeeVnd,
-    long SellerVarianceVnd,
+    long? SellerVarianceVnd,
     long CodExpectedVnd,
     CodStatus CodStatus,
     bool CustomerConfirmedReceipt,
@@ -135,7 +135,7 @@ public sealed record OrderDetailDto(
     DateTimeOffset CreatedAtUtc,
     IReadOnlyList<OrderItemDto> Items,
     IReadOnlyList<PaymentObligationDto> Obligations,
-    IReadOnlyList<ShipmentDto> Shipments, Guid? LargeQuantityRequestId = null, int? LargeQuantityProposalVersion = null, int? AgreedBulkLeadTimeDays = null);
+    IReadOnlyList<ShipmentDto> Shipments, Guid? LargeQuantityRequestId = null, int? LargeQuantityProposalVersion = null, int? AgreedBulkLeadTimeDays = null, long? UnconfirmedShippingEstimateVnd = null);
 
 // --- Payments, SePay Webhook & Q04 Shipping Adjustment ---
 public sealed record SePayWebhookPayload(
@@ -324,7 +324,9 @@ public sealed record AnalyticsSummaryDto(
 
 public sealed record AiSupportQueryRequest(
     [Required, MaxLength(600)] string Question,
-    string Language = "vi");
+    string Language = "vi",
+    Guid? OrderId = null,
+    bool ConsentToExternalAi = false);
 
 public sealed record AiSupportQueryResponse(
     bool Enabled,

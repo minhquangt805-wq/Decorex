@@ -54,8 +54,8 @@ Counts are test method counts, not checklist-coverage counts. Test databases use
 
 ## Current contract and migrations
 
-- OpenAPI 3.0.4, 168 paths / 209 schemas; SHA-256 `891b29d365869bead0c0b54522beab07c2a19eee290fb3a10f1efe8a8ef8b091`. Exported from an actual local API instance (no migration or seed on that temporary server); verified membership pending, checkout idempotency, exchange quote version, and review media fields.
-- EF migration model has no pending changes at migration 025. The latest migration adds a nullable recorded timestamp rather than fabricating historical receipt times. Integration tests use PostgreSQL and independently reset isolated fixture data.
+- OpenAPI 3.0.4, 168 paths / 209 schemas; current second-review SHA-256 `7612add6739cab5565b694d3200a54da44cd534a5a340d666579b73bf4315af8`. Exported from an actual local API instance (no migration or seed on that temporary server); verified membership pending, checkout idempotency, exchange quote version, and review media fields.
+- EF migration model has no pending changes at migration 026. Migration 025 adds a nullable recorded timestamp rather than fabricating historical receipt times; migration 026 adds exact exchange reservation linkage, leaving ambiguous legacy linkage unproven. Integration tests use PostgreSQL and independently reset isolated fixture data.
 - Core branch contains no UI, runtime database/media, or live credential configuration. Local history is retained; publication is a clean snapshot rooted at the existing remote main, not a merge or force-push.
 
 ## Known boundaries and limitations
@@ -66,3 +66,20 @@ Counts are test method counts, not checklist-coverage counts. Test databases use
 - Production readiness, legal/business approval, and frontend accessibility and contract hydration remain separate. Keep production adapters and sample credentials/data separate; do not activate live checkout from this handover.
 
 Local core handover is suitable for API integration based on the verified suite and listed evidence; this does not certify every untested requirement combination or grant production approval. Production integration gates (live AI/email/payment/carrier, provider credentials, off-host backups/restore, production data retention/policy approvals, deployment topology) remain separate and must not be marked verified by simulation.
+
+
+## Second independent review, requested 2026-12-28
+
+The first GitHub snapshot (66e06d5) passed 88 tests, but the second source-level audit found cases not covered by that green suite. The following corrective changes are not cosmetic:
+
+| Finding | Revised business rule and evidence |
+|---|---|
+| AI order privacy / quota | Own-order lookup explicitly selects by authenticated CustomerId and OrderId; never transmits private facts to external AI. Guest/Owner/other Customer denied. AI fallback uses effective published FAQ/policies, does not claim execution, and real model requires explicit external consent. Selected escalation links/media use same ownership/consent/replay path as customer chat. New AI_OrderFactsOwnAccountOnly test. |
+| Dispatch with unpaid online balance | Lock the order and check actual non-COD obligations, agreed remaining COD, blocking cancellation/delay/dispute, manual carrier approval and exact approved carrier before handoff. Tests now reject dispatch before paying actual accepted additional fee; then pay and dispatch. |
+| C23 custom estimated shipping | Estimate remains a non-payable, QR-free PendingEstimateShipping obligation, not part of confirmed total. Seller finalizes cost at/below accepted ceiling; above requires customer approval before QR. Checkout preview reports confirmed and unconfirmed separately; only agreed amounts are payable. Existing legacy confirmed amounts are not retroactively reclassified. |
+| Mixed stocked/made-to-order SKU | Actual separate order sublines and stock reservations; allocation/deposit calculation uses same deterministic integer voucher allocation and both fulfillment-type COD rules. |
+| Exchange failed inspection | Exact linked replacement reservation rather than infer by SKU/quantity. Release only that reservation; reverse unpaid liability, preserve verified payments and reserve review for exact paid delta; reject unexecuted negative-price refund on rejected exchange. No fake payout or reversal of original qualifying spend. |
+| Refund eligibility / privacy | Explicit same-order approved case; case-specific net line or exchange credit cap in addition to order paid balance. Customer DTOs no seller-only actual carrier fee or variance. |
+| Support links | Reject resources belonging to another customer, require selected media consent, conflict-check replay, reopen resolved conversation on new message. |
+
+The second review includes 91 full Debug test methods (previous revision before final per-case credit assertion); Final Release regression passed 91/91 (72 seconds, no build warnings printed), including the per-case refund credit assertion. Migration 026 and current OpenAPI verified. These checks substantiate the specific implemented paths above, not every theoretical corner of the 2,834-line specification. Live model credentials, live provider verification, legal/retention and hosted operations remain expressly blocked. The prior published snapshot remains recoverable.

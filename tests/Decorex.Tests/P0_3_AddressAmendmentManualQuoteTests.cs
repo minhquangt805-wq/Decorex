@@ -165,6 +165,17 @@ public sealed class P0_3_AddressAmendmentManualQuoteTests : IAsyncLifetime
             .Content.ReadFromJsonAsync<ManualCarrierQuoteDto>(JsonOpts);
         Assert.True(approved!.CustomerApproved);
 
+        var beforePaidDispatch = await seller.PostAsJsonAsync($"/api/v1/shipments/{shipId}/dispatch",
+            new DispatchShipmentRequest(CarrierMode.ManualAlternate, "ViettelPost", "VTP-001", 45_000));
+        Assert.Equal(HttpStatusCode.Conflict, beforePaidDispatch.StatusCode);
+        Assert.Contains("ONLINE_BALANCE_UNPAID", await beforePaidDispatch.Content.ReadAsStringAsync());
+        var payOrder = (await customer.GetFromJsonAsync<OrderDetailDto>($"/api/v1/orders/{order.Id}", JsonOpts))!;
+        foreach (var due in payOrder.Obligations.Where(o => o.Status == ObligationStatus.Pending && o.Type != ObligationType.CodBalance && !o.IsEstimateOnly))
+        {
+            using var webhook = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/sepay") { Content = JsonContent.Create(new SePayWebhookPayload($"MAN-DELTA-{Guid.NewGuid():N}", "in", due.AmountVnd, due.PaymentReference, "LocalSimulation", null)) };
+            webhook.Headers.Add("Authorization", "Apikey test-sepay-secret-123");
+            (await _guest.SendAsync(webhook)).EnsureSuccessStatusCode();
+        }
         var okDispatch = await seller.PostAsJsonAsync($"/api/v1/shipments/{shipId}/dispatch",
             new DispatchShipmentRequest(CarrierMode.ManualAlternate, "ViettelPost", "VTP-001", 45_000));
         okDispatch.EnsureSuccessStatusCode();
@@ -185,7 +196,13 @@ public sealed class P0_3_AddressAmendmentManualQuoteTests : IAsyncLifetime
         var customOrder = await (await customer.PostAsJsonAsync("/api/v1/orders",
             new PlaceOrderRequest(addresses[0].Id, PreferCodForRemainingBalance: true, AcceptedCustomRequestId: customReq.Id)))
             .Content.ReadFromJsonAsync<OrderDetailDto>(JsonOpts);
-        var beforeShip = customOrder!.AgreedShippingFeeVnd;
+        Assert.Equal(0, customOrder!.AgreedShippingFeeVnd);
+        Assert.Equal(30_000, customOrder.UnconfirmedShippingEstimateVnd);
+        Assert.DoesNotContain(customOrder.Obligations, o => o.IsEstimateOnly && o.QrCodePayload != null);
+        (await seller.PostAsJsonAsync($"/api/v1/orders/{customOrder.Id}/shipping-adjustments", new ProposeCustomShippingAdjustmentRequest(30_000, "Confirm original estimate"))).EnsureSuccessStatusCode();
+        customOrder = (await customer.GetFromJsonAsync<OrderDetailDto>($"/api/v1/orders/{customOrder.Id}", JsonOpts))!;
+        Assert.Null(customOrder.UnconfirmedShippingEstimateVnd);
+        var beforeShip = customOrder.AgreedShippingFeeVnd;
         var beforeTotal = customOrder.TotalAmountVnd;
 
         var decResp = await seller.PostAsJsonAsync($"/api/v1/orders/{customOrder.Id}/shipping-adjustments",

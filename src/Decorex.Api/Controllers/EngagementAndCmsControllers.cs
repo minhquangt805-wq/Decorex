@@ -179,5 +179,5 @@ public sealed class CmsPoliciesAnalyticsAiController : ControllerBase
     [AllowAnonymous]
     [EnableRateLimiting("ai-limit")]
     public async Task<ActionResult<AiSupportQueryResponse>> AskAi([FromBody] AiSupportQueryRequest req, CancellationToken ct) =>
-        Ok(await _service.AskAiSupportAsync(req, ct));
+        Ok(await _service.AskAiSupportAsync(req, User.FindFirstValue(ClaimTypes.NameIdentifier), User.IsInRole(AppRoles.Customer), ct));
 }

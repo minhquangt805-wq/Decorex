@@ -228,7 +228,7 @@ public sealed class OperationalMaintenanceService
                 throw new DomainException("PAYMENT_CUSTOMER_MISMATCH", "A linked excess cannot be allocated to another account without separate verified reconciliation.", StatusCodes.Status409Conflict);
         }
         var targetOb = order.Obligations
-            .Where(o => o.Status == ObligationStatus.Pending || o.Status == ObligationStatus.PartiallyPaid)
+            .Where(o => !o.IsEstimateOnly && o.Type != ObligationType.CodBalance && (o.Status == ObligationStatus.Pending || o.Status == ObligationStatus.PartiallyPaid))
             .OrderBy(o => o.CreatedAtUtc)
             .FirstOrDefault();
 
@@ -280,7 +280,8 @@ public sealed class OperationalMaintenanceService
 
         // Financial invariant: increment order.PaidAmountVnd ONLY by allocated amount
         order.PaidAmountVnd += alloc;
-        if (order.Status == OrderStatus.PendingPayment && targetOb.Status == ObligationStatus.Paid)
+        if (order.Status == OrderStatus.PendingPayment && targetOb.Status == ObligationStatus.Paid &&
+            order.Obligations.Where(o => !o.IsEstimateOnly && (o.Type is ObligationType.FixedDeposit or ObligationType.MadeToOrderDeposit or ObligationType.FixedBalance)).All(o => o.Status == ObligationStatus.Paid))
         {
             order.Status = OrderStatus.Confirmed;
             var resList = await _db.StockReservations.Where(r => r.OrderId == order.Id && !r.IsCommitted && !r.IsReleased).ToListAsync(ct);

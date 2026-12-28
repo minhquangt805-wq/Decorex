@@ -127,6 +127,14 @@ public sealed class P0_Cluster6DurableReadEndpointsTests : IAsyncLifetime
         Assert.True(reloadedAmends[0].CustomerAccepted);
         Assert.NotNull(reloadedAmends[0].DeltaObligationId);
 
+        // Required online fee differences are real liabilities; verify them before dispatch.
+        var payOrder = (await customer1SessionB.GetFromJsonAsync<OrderDetailDto>($"/api/v1/orders/{order.Id}", JsonOpts))!;
+        foreach (var due in payOrder.Obligations.Where(o => o.Status == ObligationStatus.Pending && o.Type != ObligationType.CodBalance && !o.IsEstimateOnly))
+        {
+            using var webhook = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/sepay") { Content = JsonContent.Create(new SePayWebhookPayload($"MAN-ADDR-{Guid.NewGuid():N}", "in", due.AmountVnd, due.PaymentReference, "LocalSimulation", null)) };
+            webhook.Headers.Add("Authorization", "Apikey test-sepay-secret-123");
+            (await _guest.SendAsync(webhook)).EnsureSuccessStatusCode();
+        }
         // Dispatch & deliver so we can test Exchange durable GET
         (await seller.PostAsJsonAsync($"/api/v1/shipments/{shipId}/dispatch",
             new DispatchShipmentRequest(CarrierMode.ManualAlternate, "ViettelPost", "VTP-READ-01", 55_000))).EnsureSuccessStatusCode();

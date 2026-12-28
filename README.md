@@ -2,7 +2,7 @@
 
 **Stack:** ASP.NET Core Web API (.NET 10) · PostgreSQL 16 · Entity Framework Core 10 · ASP.NET Core Identity · SignalR · xUnit · Modular Monolith  
 **Future Frontend:** Next.js + React + TypeScript (visual UI intentionally deferred; **no Blazor**)  
-**Status:** Local/simulation core handover: 88/88 PostgreSQL integration tests passed independently in Debug and Release; see [independent acceptance evidence](docs/DOT_ACCEPTANCE_STATUS.md). This branch contains no visual frontend. Real external provider verification (GHN/SePay/SMTP/AI), production policy/retention approvals, hosting and off-host disaster recovery are separate blocked gates. Test counts alone do not establish complete specification coverage.
+**Status:** Local/simulation core handover: 91/91 PostgreSQL integration tests passed in the independent second-review Release suite (91/91 prior Debug run); see [independent acceptance evidence](docs/DOT_ACCEPTANCE_STATUS.md). This branch contains no visual frontend. Real external provider verification (GHN/SePay/SMTP/AI), production policy/retention approvals, hosting and off-host disaster recovery are separate blocked gates. Test counts alone do not establish complete specification coverage.
 
 ---
 

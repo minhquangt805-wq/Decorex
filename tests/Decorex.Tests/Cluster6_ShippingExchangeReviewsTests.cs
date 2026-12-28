@@ -6,6 +6,8 @@ using System.Text.Json.Serialization;
 using Decorex.Api.Contracts;
 using Decorex.Api.Data;
 using Decorex.Api.Domain.Enums;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace Decorex.Tests;
@@ -159,4 +161,91 @@ public sealed class Cluster6_ShippingExchangeReviewsTests : IAsyncLifetime
             .Content.ReadFromJsonAsync<ReviewDetailExtendedDto>(JsonOpts);
         Assert.NotNull(appealed!.AppealedAtUtc);
     }
+
+    [Fact]
+    public async Task ExchangeFailedInspection_ReconcilesDeltas_AndReleasesOnlyExactLinkedHold()
+    {
+        var seller = await LoginAsAsync(DevelopmentDataSeeder.SellerEmail);
+        var customer = await LoginAsAsync(DevelopmentDataSeeder.Customer1Email);
+        var addresses = await customer.GetFromJsonAsync<List<CustomerAddressDto>>("/api/v1/addresses", JsonOpts);
+        var product = await _guest.GetFromJsonAsync<ProductDetailDto>("/api/v1/catalog/products/sunflower-crochet-bouquet", JsonOpts);
+        var original = product!.Variants.Single(v => v.Sku == "SUN-03");
+        var replacement = product.Variants.Single(v => v.Sku == "SUN-05");
+        var created = await customer.PostAsJsonAsync("/api/v1/orders", new PlaceOrderRequest(addresses![0].Id,
+            PreferCodForRemainingBalance: false, BuyNowItem: new BuyNowItemInput(original.Id, 3)));
+        created.EnsureSuccessStatusCode();
+        var order = (await created.Content.ReadFromJsonAsync<OrderDetailDto>(JsonOpts))!;
+        async Task Pay(PaymentObligationDto obligation, long amount)
+        {
+            using var webhook = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/sepay");
+            webhook.Headers.Add("Authorization", "Apikey test-sepay-secret-123");
+            webhook.Content = JsonContent.Create(new SePayWebhookPayload($"EXCHANGE-REJECT-{Guid.NewGuid():N}", "in", amount, obligation.PaymentReference, "LocalSimulation", null));
+            (await _guest.SendAsync(webhook)).EnsureSuccessStatusCode();
+        }
+        var originalObligation = order.Obligations.Single(o => o.Status == ObligationStatus.Pending);
+        await Pay(originalObligation, originalObligation.AmountVnd);
+        var ship = order.Shipments.Single();
+        (await seller.PostAsJsonAsync($"/api/v1/shipments/{ship.Id}/dispatch", new DispatchShipmentRequest(CarrierMode.Ghn))).EnsureSuccessStatusCode();
+        (await seller.PostAsync($"/api/v1/shipments/{ship.Id}/delivered", null)).EnsureSuccessStatusCode();
+        (await customer.PostAsync($"/api/v1/shipments/{ship.Id}/confirm-receipt", null)).EnsureSuccessStatusCode();
+        async Task<ExchangeCaseDto> AcceptExchange(long discount)
+        {
+            var openedResp = await customer.PostAsJsonAsync("/api/v1/after-sales/exchanges", new OpenExchangeCaseRequest(order.Id,
+                order.Items[0].Id, 1, FeeResponsibility.CustomerVoluntary, "Exchange rejection regression"));
+            openedResp.EnsureSuccessStatusCode();
+            var opened = (await openedResp.Content.ReadFromJsonAsync<ExchangeCaseDto>(JsonOpts))!;
+            var proposalResp = await seller.PostAsJsonAsync($"/api/v1/after-sales/{opened.Id}/exchange/propose",
+                new ProposeExchangeQuoteRequest(replacement.Id, discount, FeeResponsibility.CustomerVoluntary, "Agreed replacement"));
+            proposalResp.EnsureSuccessStatusCode();
+            var proposal = (await proposalResp.Content.ReadFromJsonAsync<ExchangeCaseDto>(JsonOpts))!;
+            var response = await customer.PostAsJsonAsync($"/api/v1/after-sales/{opened.Id}/exchange/respond", new RespondExchangeQuoteRequest(true, proposal.QuoteVersion));
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<ExchangeCaseDto>(JsonOpts))!;
+        }
+        async Task FailInspection(ExchangeCaseDto exchange)
+        {
+            var response = await seller.PostAsJsonAsync($"/api/v1/after-sales/{exchange.Id}/exchange/receive-return", new ReceiveExchangeReturnRequest(false, false, "Inspection did not pass"));
+            response.EnsureSuccessStatusCode();
+            Assert.Equal(AfterSalesStatus.Rejected, (await response.Content.ReadFromJsonAsync<ExchangeCaseDto>(JsonOpts))!.Status);
+        }
+        var unpaidCase = await AcceptExchange(20_000);
+        var partialPaidCase = await AcceptExchange(20_000);
+        var cheaperCase = await AcceptExchange(200_000);
+        Assert.True(unpaidCase.PriceDeltaVnd > 0 && partialPaidCase.PriceDeltaVnd > 0 && cheaperCase.PriceDeltaVnd < 0);
+        var current = (await customer.GetFromJsonAsync<OrderDetailDto>($"/api/v1/orders/{order.Id}", JsonOpts))!;
+        var paidDelta = partialPaidCase.PriceDeltaVnd / 2;
+        await Pay(current.Obligations.Single(o => o.Id == partialPaidCase.DeltaObligationId), paidDelta);
+        await FailInspection(unpaidCase);
+        // Two concurrent-like accepted exchanges share identical order/SKU/quantity; only the rejected case's hold may release.
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var failed = await db.AfterSalesCases.AsNoTracking().SingleAsync(c => c.Id == unpaidCase.Id);
+            var active = await db.AfterSalesCases.AsNoTracking().SingleAsync(c => c.Id == partialPaidCase.Id);
+            Assert.NotNull(failed.ReplacementStockReservationId);
+            Assert.NotNull(active.ReplacementStockReservationId);
+            Assert.NotEqual(failed.ReplacementStockReservationId, active.ReplacementStockReservationId);
+            Assert.True((await db.StockReservations.AsNoTracking().SingleAsync(r => r.Id == failed.ReplacementStockReservationId)).IsReleased);
+            Assert.False((await db.StockReservations.AsNoTracking().SingleAsync(r => r.Id == active.ReplacementStockReservationId)).IsReleased);
+        }
+        await FailInspection(partialPaidCase);
+        await FailInspection(cheaperCase);
+        var final = (await customer.GetFromJsonAsync<OrderDetailDto>($"/api/v1/orders/{order.Id}", JsonOpts))!;
+        Assert.Equal(order.TotalAmountVnd, final.TotalAmountVnd);
+        Assert.Equal(originalObligation.AmountVnd + paidDelta, final.PaidAmountVnd);
+        Assert.Equal(0, final.RefundedAmountVnd);
+        Assert.Equal(ObligationStatus.Cancelled, final.Obligations.Single(o => o.Id == unpaidCase.DeltaObligationId).Status);
+        var paidObligation = final.Obligations.Single(o => o.Id == partialPaidCase.DeltaObligationId);
+        Assert.Equal(ObligationStatus.Cancelled, paidObligation.Status);
+        Assert.Equal(paidDelta, paidObligation.PaidAmountVnd);
+        var refunds = (await customer.GetFromJsonAsync<List<RefundRecordDto>>("/api/v1/refunds", JsonOpts))!;
+        var refund = Assert.Single(refunds, r => r.AfterSalesCaseId == partialPaidCase.Id);
+        Assert.Equal(paidDelta, refund.AmountVnd);
+        Assert.Equal(RefundStatus.PendingApproval, refund.Status);
+        Assert.Equal(RefundStatus.Rejected, Assert.Single(refunds, r => r.AfterSalesCaseId == cheaperCase.Id).Status);
+        Assert.DoesNotContain(refunds, r => r.AfterSalesCaseId == unpaidCase.Id);
+        var retry = await seller.PostAsJsonAsync($"/api/v1/after-sales/{partialPaidCase.Id}/exchange/receive-return", new ReceiveExchangeReturnRequest(false, false, "Retry"));
+        Assert.Equal(HttpStatusCode.Conflict, retry.StatusCode);
+    }
+
 }

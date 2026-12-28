@@ -240,6 +240,8 @@ public class AfterSalesCase
     public bool StockRestored { get; set; }
     public DateTimeOffset? ReturnReceivedAtUtc { get; set; }
     public Guid? ReplacementVariantId { get; set; }
+    // Exact replacement hold chosen at quote acceptance; never infer by matching SKU/quantity.
+    public Guid? ReplacementStockReservationId { get; set; }
     public long? ReplacementUnitPriceVnd { get; set; }
     public long SellerDiscountVnd { get; set; }
     public long OldItemCreditVnd { get; set; }

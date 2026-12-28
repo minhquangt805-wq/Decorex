@@ -46,7 +46,11 @@ public sealed record EscalateAiToSellerRequest(
     [Required] bool ConsentToShareTranscript,
     [Required, MaxLength(4000)] string SelectedTranscriptSummary,
     [MaxLength(1000)] string? CustomerNote = null,
-    [MaxLength(100)] string? ClientMessageId = null);
+    [MaxLength(100)] string? ClientMessageId = null,
+    List<Guid>? SelectedAttachmentMediaIds = null,
+    Guid? RelatedOrderId = null,
+    Guid? RelatedCustomRequestId = null,
+    Guid? RelatedAfterSalesCaseId = null);
 
 public sealed record SellerUnifiedInboxItemDto(
     string ThreadType, // "Support" | "CustomDesign"

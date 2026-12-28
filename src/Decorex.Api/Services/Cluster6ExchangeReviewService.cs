@@ -435,6 +435,12 @@ public sealed class Cluster6ExchangeReviewService
             return new ManualCarrierQuoteDto(shipment.Id, shipment.OrderId, shipment.ManualQuoteCarrierName, null, prevFee, 0, false, shipment.ManualQuoteNotes, null, null);
         }
 
+        // The customer explicitly accepted the final actual alternate-carrier charge for the custom parcel.
+        if (!shipment.ShipmentGroupLabel.Contains("Stocked", StringComparison.OrdinalIgnoreCase))
+        {
+            var estimate = order.Obligations.SingleOrDefault(o => o.Type == ObligationType.PendingEstimateShipping && o.Status == ObligationStatus.AwaitingCustomerApproval);
+            if (estimate is not null) estimate.Status = ObligationStatus.Cancelled;
+        }
         shipment.ManualQuoteCustomerApproved = true;
         shipment.ManualQuoteApprovedAtUtc = DateTimeOffset.UtcNow;
         shipment.AgreedCustomerFeeVnd = quotedFee;
@@ -639,7 +645,7 @@ public sealed class Cluster6ExchangeReviewService
         }
 
         replacementVariant.ReservedQty += c.AffectedQty;
-        _db.StockReservations.Add(new StockReservation
+        var replacementHold = new StockReservation
         {
             OrderId = order.Id,
             VariantId = replacementVariant.Id,
@@ -649,7 +655,9 @@ public sealed class Cluster6ExchangeReviewService
             IsDispatched = false,
             IsReleased = false,
             ExpiresAtUtc = now.AddDays(14)
-        });
+        };
+        _db.StockReservations.Add(replacementHold);
+        c.ReplacementStockReservationId = replacementHold.Id;
         _db.InventoryMovements.Add(new InventoryMovement
         {
             VariantId = replacementVariant.Id,
@@ -761,37 +769,67 @@ public sealed class Cluster6ExchangeReviewService
         }
         else
         {
-            // Inspection failed -> reject exchange & release reserved replacement stock ONCE!
-            c.Status = AfterSalesStatus.Rejected;
-            if (c.ReplacementVariantId.HasValue)
+            // Failed inspection cancels the proposed replacement, not the original sale or verified receipts.
+            // Exact hold identity is mandatory: another exchange for the same SKU/qty is independent.
+            var hold = await LoadExactReplacementHoldAsync(c, ct);
+            if (hold is not null && !hold.IsReleased)
             {
-                var hold = await _db.StockReservations
-                    .Where(r => r.OrderId == c.OrderId && r.VariantId == c.ReplacementVariantId.Value && !r.IsCommitted && !r.IsReleased && !r.IsDispatched && r.Quantity == c.AffectedQty)
-                    .OrderByDescending(r => r.CreatedAtUtc)
-                    .FirstOrDefaultAsync(ct);
-                if (hold is not null)
+                var repVar = await _db.ProductVariants.FindAsync(new object[] { hold.VariantId }, ct)
+                    ?? throw new DomainException("EXCHANGE_HOLD_RECONCILIATION_REQUIRED", "Replacement inventory needs reconciliation.", StatusCodes.Status409Conflict);
+                if (repVar.ReservedQty < hold.Quantity)
+                    throw new DomainException("EXCHANGE_HOLD_RECONCILIATION_REQUIRED", "Replacement reservation counter needs reconciliation.", StatusCodes.Status409Conflict);
+                hold.IsReleased = true;
+                repVar.ReservedQty -= hold.Quantity;
+                _db.InventoryMovements.Add(new InventoryMovement
                 {
-                    hold.IsReleased = true;
-                    var repVar = await _db.ProductVariants.FindAsync(new object[] { hold.VariantId }, ct);
-                    if (repVar is not null)
+                    VariantId = repVar.Id, MovementType = InventoryMovementType.Release,
+                    QuantityDelta = hold.Quantity, OnHandAfter = repVar.OnHandQty, ReservedAfter = repVar.ReservedQty,
+                    BackorderUsedAfter = repVar.BackorderUsedQty, ReferenceType = "ExchangeCase", ReferenceId = c.Id.ToString(),
+                    Reason = "Exchange return failed inspection; exact replacement hold released", ActorUserId = sellerId
+                });
+            }
+
+            var order = await _db.Orders.SingleAsync(o => o.Id == c.OrderId, ct);
+            if (c.PriceDeltaVnd > 0)
+            {
+                var delta = c.DeltaObligationId.HasValue ? await _db.PaymentObligations.SingleOrDefaultAsync(o => o.Id == c.DeltaObligationId.Value && o.OrderId == c.OrderId, ct) : null;
+                if (delta is null || delta.AmountVnd != c.PriceDeltaVnd || order.TotalAmountVnd < c.PriceDeltaVnd)
+                    throw new DomainException("EXCHANGE_DELTA_RECONCILIATION_REQUIRED", "Exchange payment obligation needs reconciliation.", StatusCodes.Status409Conflict);
+                var verifiedAllocated = await (from allocation in _db.PaymentAllocations
+                    join payment in _db.PaymentTransactions on allocation.PaymentTransactionId equals payment.Id
+                    where allocation.PaymentObligationId == delta.Id && payment.Status == PaymentTransactionStatus.Verified
+                    select allocation.AllocatedAmountVnd).SumAsync(ct);
+                if (verifiedAllocated != delta.PaidAmountVnd || verifiedAllocated < 0 || verifiedAllocated > delta.AmountVnd)
+                    throw new DomainException("EXCHANGE_DELTA_RECONCILIATION_REQUIRED", "Exchange payment allocation needs reconciliation.", StatusCodes.Status409Conflict);
+
+                // Cancel remaining payable amount; retain fully-paid historical status and allocation evidence.
+                if (delta.Status != ObligationStatus.Paid) delta.Status = ObligationStatus.Cancelled;
+                order.TotalAmountVnd -= c.PriceDeltaVnd;
+                order.UpdatedAtUtc = now;
+                if (verifiedAllocated > 0)
+                {
+                    var reservedOrPaid = await _db.RefundRecords.Where(r => r.OrderId == order.Id && r.Status != RefundStatus.Rejected).SumAsync(r => r.AmountVnd, ct);
+                    var refundable = Math.Max(0, order.PaidAmountVnd - reservedOrPaid);
+                    var actualRefundReview = Math.Min(verifiedAllocated, refundable);
+                    if (actualRefundReview < verifiedAllocated)
+                        throw new DomainException("EXCHANGE_DELTA_RECONCILIATION_REQUIRED", "Existing refunds reserve some paid exchange delta; reconcile before rejecting inspection.", StatusCodes.Status409Conflict);
+                    _db.RefundRecords.Add(new RefundRecord
                     {
-                        repVar.ReservedQty = Math.Max(0, repVar.ReservedQty - hold.Quantity);
-                        _db.InventoryMovements.Add(new InventoryMovement
-                        {
-                            VariantId = repVar.Id,
-                            MovementType = InventoryMovementType.Release,
-                            QuantityDelta = hold.Quantity,
-                            OnHandAfter = repVar.OnHandQty,
-                            ReservedAfter = repVar.ReservedQty,
-                            BackorderUsedAfter = repVar.BackorderUsedQty,
-                            ReferenceType = "ExchangeCase",
-                            ReferenceId = c.Id.ToString(),
-                            Reason = "Exchange return failed inspection; replacement hold released",
-                            ActorUserId = sellerId
-                        });
-                    }
+                        OrderId = order.Id, AfterSalesCaseId = c.Id, IdempotencyKey = $"exchange-rejected-paid-delta:{c.Id:N}",
+                        AmountVnd = actualRefundReview, Status = RefundStatus.PendingApproval, ExecutionMode = "Manual"
+                    });
                 }
             }
+            else if (c.PriceDeltaVnd < 0)
+            {
+                var proposedRefund = await _db.RefundRecords.SingleOrDefaultAsync(r => r.IdempotencyKey == $"exchange-refund:{c.Id:N}" && r.OrderId == c.OrderId && r.AfterSalesCaseId == c.Id, ct);
+                if (proposedRefund is null || proposedRefund.AmountVnd != Math.Abs(c.PriceDeltaVnd) ||
+                    proposedRefund.Status is not (RefundStatus.PendingApproval or RefundStatus.Approved or RefundStatus.Rejected) ||
+                    proposedRefund.ExecutedAtUtc.HasValue || !string.IsNullOrEmpty(proposedRefund.ExternalReference))
+                    throw new DomainException("EXCHANGE_REFUND_RECONCILIATION_REQUIRED", "Proposed exchange refund has uncertain or completed payout evidence; reconcile first.", StatusCodes.Status409Conflict);
+                proposedRefund.Status = RefundStatus.Rejected;
+            }
+            c.Status = AfterSalesStatus.Rejected;
         }
 
         c.UpdatedAtUtc = now;
@@ -825,9 +863,9 @@ public sealed class Cluster6ExchangeReviewService
         if (!c.ReturnReceivedAtUtc.HasValue || !c.InspectionPassed)
             throw new DomainException("RETURN_INSPECTION_REQUIRED", "Returned item must be received and pass inspection before dispatching replacement.", StatusCodes.Status409Conflict);
 
-        if (c.PriceDeltaVnd > 0 && c.DeltaObligationId.HasValue)
+        if (c.PriceDeltaVnd > 0)
         {
-            var ob = await _db.PaymentObligations.FindAsync(new object[] { c.DeltaObligationId.Value }, ct);
+            var ob = c.DeltaObligationId.HasValue ? await _db.PaymentObligations.SingleOrDefaultAsync(o => o.Id == c.DeltaObligationId.Value && o.OrderId == c.OrderId, ct) : null;
             if (ob is null || ob.Status != ObligationStatus.Paid)
             {
                 throw new DomainException("EXCHANGE_DELTA_UNPAID", "Positive exchange price difference must be paid before dispatching replacement.", StatusCodes.Status409Conflict);
@@ -840,25 +878,15 @@ public sealed class Cluster6ExchangeReviewService
         var repVar = await _db.ProductVariants.FindAsync(new object[] { c.ReplacementVariantId.Value }, ct)
             ?? throw new KeyNotFoundException("Replacement variant not found.");
 
-        var hold = await _db.StockReservations
-            .Where(r => r.OrderId == c.OrderId && r.VariantId == repVar.Id && !r.IsCommitted && !r.IsReleased && !r.IsDispatched && r.Quantity == c.AffectedQty)
-            .OrderByDescending(r => r.CreatedAtUtc)
-            .FirstOrDefaultAsync(ct);
-
-        if (hold is not null)
-        {
-            hold.IsCommitted = true;
-            hold.IsDispatched = true;
-            repVar.ReservedQty = Math.Max(0, repVar.ReservedQty - hold.Quantity);
-        }
-        else if (repVar.AvailableQty < c.AffectedQty)
-        {
-            throw new DomainException("INSUFFICIENT_REPLACEMENT_STOCK",
-                $"Replacement SKU {repVar.Sku} has insufficient stock to dispatch.",
-                StatusCodes.Status409Conflict);
-        }
-
-        repVar.OnHandQty = Math.Max(0, repVar.OnHandQty - c.AffectedQty);
+        var hold = await LoadExactReplacementHoldAsync(c, ct);
+        if (hold is null || hold.IsReleased || hold.ExpiresAtUtc <= DateTimeOffset.UtcNow)
+            throw new DomainException("EXCHANGE_REPLACEMENT_HOLD_UNAVAILABLE", "The accepted replacement hold expired or is unavailable; reconcile before dispatch.", StatusCodes.Status409Conflict);
+        if (repVar.ReservedQty < hold.Quantity || repVar.OnHandQty < c.AffectedQty)
+            throw new DomainException("EXCHANGE_HOLD_RECONCILIATION_REQUIRED", "Replacement stock needs reconciliation.", StatusCodes.Status409Conflict);
+        hold.IsCommitted = true;
+        hold.IsDispatched = true;
+        repVar.ReservedQty -= hold.Quantity;
+        repVar.OnHandQty -= c.AffectedQty;
         _db.InventoryMovements.Add(new InventoryMovement
         {
             VariantId = repVar.Id,
@@ -883,6 +911,24 @@ public sealed class Cluster6ExchangeReviewService
         await _db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return ToExchangeDto(c);
+    }
+
+    private async Task<StockReservation?> LoadExactReplacementHoldAsync(AfterSalesCase c, CancellationToken ct)
+    {
+        if (!c.ReplacementStockReservationId.HasValue)
+        {
+            // Legacy rows have no causal reservation identifier. Never release/dispatch a possibly unrelated hold.
+            // A rejection can proceed if no matching active hold remains; dispatch still requires an exact hold.
+            if (await _db.StockReservations.AnyAsync(r => r.OrderId == c.OrderId && r.VariantId == c.ReplacementVariantId &&
+                    r.Quantity == c.AffectedQty && !r.IsReleased && !r.IsDispatched && !r.IsCommitted, ct))
+                throw new DomainException("EXCHANGE_HOLD_RECONCILIATION_REQUIRED", "Legacy exchange has unlinked active replacement stock; reconcile the exact hold first.", StatusCodes.Status409Conflict);
+            return null;
+        }
+        var hold = await _db.StockReservations.SingleOrDefaultAsync(r => r.Id == c.ReplacementStockReservationId.Value, ct);
+        if (hold is null || hold.OrderId != c.OrderId || hold.VariantId != c.ReplacementVariantId || hold.Quantity != c.AffectedQty ||
+            hold.IsBackorderAllocation || hold.IsCommitted || hold.IsDispatched)
+            throw new DomainException("EXCHANGE_HOLD_RECONCILIATION_REQUIRED", "Linked replacement hold needs reconciliation.", StatusCodes.Status409Conflict);
+        return hold;
     }
 
     private async Task AcquireOrderLockAsync(Guid orderId, CancellationToken ct)

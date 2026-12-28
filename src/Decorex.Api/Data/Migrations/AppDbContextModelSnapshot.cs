@@ -167,6 +167,9 @@ namespace Decorex.Api.Data.Migrations
                     b.Property<DateTimeOffset?>("ReplacementDispatchedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("ReplacementStockReservationId")
+                        .HasColumnType("uuid");
+
                     b.Property<long?>("ReplacementUnitPriceVnd")
                         .HasColumnType("bigint");
 

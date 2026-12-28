@@ -168,7 +168,7 @@ Paginated endpoints (`GET /api/v1/catalog/products`, `GET /api/v1/orders`, `GET 
 
 ## Core handover additions
 
-Use the exported `openapi/openapi.v1.json` (168 paths, 209 schemas), not a previous UI prototype schema. The Navidad/Noël visual reference remains separate.
+Use the exported `openapi/openapi.v1.json` (168 paths, 209 schemas), not a previous UI prototype schema. The Noël visual reference remains separate.
 
 - Registration: fetch current mandatory policy versions, register with explicit acceptances, then `verify-email` with six-digit code. `devVerificationOtp` exists only in simulation; never expect it with live SMTP. Honor resend cooldown, expiry and MFA challenges.
 - Policy reacceptance: use the actual effective version and `contentHashSha256`; draft or stale acceptance cannot authorize new checkout. Show the remediation route while preserving selection.
@@ -178,3 +178,10 @@ Use the exported `openapi/openapi.v1.json` (168 paths, 209 schemas), not a previ
 - Reviews: upload correct scoped media and send `mediaIds`; private custom evidence requires explicit public consent. Never link raw private upload URLs into a public product card.
 - Membership: `currentTierCode` is a finalized assignment; `tierAssessmentPending` distinguishes the transition window from current spend progress. Zero-score inherited ranks do not earn rewards.
 - Local providers are simulations; live bank polling, carrier status ingest, SMTP/AI activation and legal/production gates are not implied by this branch. See `DOT_ACCEPTANCE_STATUS.md`.
+
+
+### Second-review contract changes
+- `POST /api/v1/ai/ask` may include an explicit own-order `orderId` for local verified facts. Use a logged-in Customer token; never assume another order ID is accessible. `consentToExternalAi` defaults false; real provider processing requires a separate informed user action. An unavailable provider returns a read-only FAQ response, not a successful AI generation. Escalation must send only the chosen summary, optional selected media and authorized linked resource IDs.
+- For custom orders `totalAmountVnd` and `immediateOnlinePaymentVnd` exclude pending estimated shipping; display `confirmedShippingFeeVnd` and `unconfirmedShippingEstimateVnd` visibly as separate amounts. Never render a payable QR for a PendingEstimateShipping obligation.
+- Customer shipment fee projections deliberately return null for internal actual carrier fee and seller variance. Do not infer zeros from null.
+- Return/exchange refund approval is subject to same-order case, inspection/eligibility and original line credit; rejected exchange paid differences can only enter explicit refund review.

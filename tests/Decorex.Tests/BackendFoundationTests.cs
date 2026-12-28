@@ -370,6 +370,12 @@ public sealed class BackendFoundationTests : IAsyncLifetime
         var dispatched1 = await dispatch1Resp.Content.ReadFromJsonAsync<ShipmentDto>(JsonOpts);
         Assert.Equal(10_000, dispatched1!.SellerVarianceVnd);
         Assert.Equal(ship1.AgreedCustomerFeeVnd, dispatched1.AgreedCustomerFeeVnd); // Customer fee untouched!
+        var customerProjection = (await customer1.GetFromJsonAsync<OrderDetailDto>($"/api/v1/orders/{order.Id}", JsonOpts))!;
+        var privateFee = customerProjection.Shipments.Single(s => s.Id == ship1.Id);
+        Assert.Null(privateFee.ActualCarrierFeeVnd);
+        Assert.Null(privateFee.SellerVarianceVnd);
+        var sellerProjection = (await seller.GetFromJsonAsync<OrderDetailDto>($"/api/v1/orders/{order.Id}", JsonOpts))!;
+        Assert.Equal(10_000, sellerProjection.Shipments.Single(s => s.Id == ship1.Id).SellerVarianceVnd);
 
         var ship2 = order.Shipments[1];
         (await seller.PostAsJsonAsync($"/api/v1/shipments/{ship2.Id}/dispatch", new DispatchShipmentRequest(CarrierMode.Ghn))).EnsureSuccessStatusCode();
@@ -412,6 +418,12 @@ public sealed class BackendFoundationTests : IAsyncLifetime
             new CreateRefundRequest(order.Id, afterSales.Id, $"OVER-{Guid.NewGuid():N}", 50_000_000));
         Assert.Equal(HttpStatusCode.BadRequest, overRefund.StatusCode);
         Assert.Contains("REFUND_EXCEEDS_PAID_BALANCE", await overRefund.Content.ReadAsStringAsync());
+
+        var lineCredit = order.Items.Single(i => i.Id == afterSales.OrderItemId).NetLineTotalVnd;
+        var excessiveCaseRefund = await seller.PostAsJsonAsync("/api/v1/refunds",
+            new CreateRefundRequest(order.Id, afterSales.Id, $"OVER-LINE-{Guid.NewGuid():N}", lineCredit + 1));
+        Assert.Equal(HttpStatusCode.Conflict, excessiveCaseRefund.StatusCode);
+        Assert.Contains("REFUND_EXCEEDS_CASE_CREDIT", await excessiveCaseRefund.Content.ReadAsStringAsync());
 
         // Valid partial refund + idempotent replay
         var idemKey = $"REF-{Guid.NewGuid():N}";
@@ -470,7 +482,12 @@ public sealed class BackendFoundationTests : IAsyncLifetime
         adjResp.EnsureSuccessStatusCode();
         var adjOb = await adjResp.Content.ReadFromJsonAsync<PaymentObligationDto>(JsonOpts);
         Assert.Equal(ObligationStatus.AwaitingCustomerApproval, adjOb!.Status);
-        Assert.Equal(15_000, adjOb.AmountVnd);
+        // Unconfirmed quote shipping is not in the original order total or a payable QR.
+        Assert.Equal(0, order.AgreedShippingFeeVnd);
+        Assert.Equal(35_000, order.UnconfirmedShippingEstimateVnd);
+        Assert.Equal(50_000, adjOb.AmountVnd);
+        Assert.Null(adjOb.QrCodePayload);
+        Assert.Equal(order.SubtotalVnd - order.VoucherDiscountVnd, order.TotalAmountVnd);
 
         var approveAdj = await customer2.PostAsync($"/api/v1/orders/{order.Id}/shipping-adjustments/{adjOb.Id}/approve", null);
         approveAdj.EnsureSuccessStatusCode();
