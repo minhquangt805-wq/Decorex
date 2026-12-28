@@ -318,4 +318,6 @@ public sealed record CustomRequestDetailDto(
     IReadOnlyList<CustomQuoteDto> Quotes,
     IReadOnlyList<FinishedProofDto> Proofs,
     int Quantity = 1,
-    IReadOnlyList<Guid>? ReferenceMediaIds = null);
+    IReadOnlyList<Guid>? ReferenceMediaIds = null,
+    DateTimeOffset? CommitmentSatisfiedAtUtc = null,
+    DateTimeOffset? CommittedDeadlineUtc = null);

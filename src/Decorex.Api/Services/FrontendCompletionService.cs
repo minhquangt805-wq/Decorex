@@ -548,21 +548,32 @@ public sealed class FrontendCompletionService
 
     public async Task<AfterSalesCaseDto> ProposeDeadlineDelayAsync(Guid orderId, string sellerId, ProposeDeadlineDelayRequest req, CancellationToken ct)
     {
-        var order = await _db.Orders.FindAsync(new object[] { orderId }, ct) ?? throw new KeyNotFoundException("Order not found.");
-        var delayCase = new AfterSalesCase
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        await _checkout.AcquireOrderLockAsync(orderId, ct);
+        var order = await _checkout.LoadOrderFullAsync(orderId, ct);
+        var proposed = CustomCommitmentDeadline.EndOfVietnamDayUtc(req.ProposedNewDeadline);
+        if (proposed <= DateTimeOffset.UtcNow || order.Status is OrderStatus.PartiallyShipped or OrderStatus.Shipped or OrderStatus.Delivered or OrderStatus.Completed or OrderStatus.Cancelled ||
+            order.Shipments.Any(s => s.Status != ShipmentStatus.PendingDispatch || s.DispatchIntentState is DispatchIntentState.PendingExternal or DispatchIntentState.UnknownExternal))
+            throw new DomainException("INVALID_DELAY_PROPOSAL", "A future deadline can be proposed only before shipment or cancellation.", StatusCodes.Status409Conflict);
+        var existing = await _db.AfterSalesCases.Where(c => c.OrderId == order.Id && c.Type == AfterSalesType.DeadlineDelay &&
+            (c.Status == AfterSalesStatus.Open || c.Status == AfterSalesStatus.UnderReview) && !c.CustomerAcceptedDelay.HasValue).ToListAsync(ct);
+        if (existing.Count > 1 || existing.Any(c => c.ProposedNewDeadline.HasValue))
+            throw new DomainException("DELAY_ALREADY_PENDING", "A deadline proposal is already awaiting customer decision.", StatusCodes.Status409Conflict);
+        var delayCase = existing.SingleOrDefault();
+        if (delayCase is null)
         {
-            OrderId = order.Id,
-            OpenedByUserId = sellerId,
-            Type = AfterSalesType.DeadlineDelay,
-            Status = AfterSalesStatus.Open,
-            Reason = req.Reason.Trim(),
-            ProposedNewDeadline = req.ProposedNewDeadline
-        };
-        _db.AfterSalesCases.Add(delayCase);
-        await CommerceNotifications.ToAccountAsync(_db, order.CustomerId, AppRoles.Customer, "N18", delayCase.Id.ToString(),
+            delayCase = new AfterSalesCase { OrderId = order.Id, OpenedByUserId = sellerId, Type = AfterSalesType.DeadlineDelay, Status = AfterSalesStatus.Open };
+            _db.AfterSalesCases.Add(delayCase);
+        }
+        delayCase.Reason = req.Reason.Trim();
+        delayCase.ProposedNewDeadline = req.ProposedNewDeadline;
+        delayCase.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        await CommerceNotifications.ToAccountAsync(_db, order.CustomerId, AppRoles.Customer, "N18", $"{delayCase.Id}:proposal",
             "AfterSalesCase", delayCase.Id.ToString(), $"/account/orders/{order.Id}", "Đề xuất thay đổi thời hạn giao hàng",
             "Delivery deadline adjustment proposed", CommerceNotifications.EmailMode.Optional, ct);
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return new AfterSalesCaseDto(delayCase.Id, delayCase.OrderId, delayCase.OpenedByUserId, delayCase.Type,
             delayCase.Status, delayCase.Reason, delayCase.InspectionPassed, delayCase.StockRestored, delayCase.ResolutionNotes, delayCase.CreatedAtUtc);
     }
@@ -578,8 +589,10 @@ public sealed class FrontendCompletionService
         var order = await _checkout.LoadOrderFullAsync(c.OrderId, ct);
         if (order.CustomerId != customerId)
             throw new UnauthorizedAccessException("Cannot respond to another customer's delay proposal.");
-        if (c.CustomerAcceptedDelay.HasValue)
-            throw new DomainException("DELAY_ALREADY_RESPONDED", "This delay proposal has already been responded to.");
+        if (c.CustomerAcceptedDelay.HasValue || c.Status is not (AfterSalesStatus.Open or AfterSalesStatus.UnderReview) || !c.ProposedNewDeadline.HasValue)
+            throw new DomainException("DELAY_NOT_PENDING", "A valid pending deadline proposal is required.", StatusCodes.Status409Conflict);
+        if (req.AcceptDelay && CustomCommitmentDeadline.EndOfVietnamDayUtc(c.ProposedNewDeadline.Value) <= DateTimeOffset.UtcNow)
+            throw new DomainException("DELAY_PROPOSAL_EXPIRED", "The proposed deadline has elapsed; request a new agreement.", StatusCodes.Status409Conflict);
         if (order.Status is OrderStatus.PartiallyShipped or OrderStatus.Shipped or OrderStatus.Delivered or OrderStatus.Completed or OrderStatus.Cancelled)
             throw new DomainException("INVALID_ORDER_STATE", $"Cannot respond to delay proposal when order status is {order.Status}.");
 
@@ -589,6 +602,11 @@ public sealed class FrontendCompletionService
         if (!req.AcceptDelay)
         {
             await _checkout.StagePreDispatchCancellationAsync(order, customerId, DateTimeOffset.UtcNow, ct);
+            foreach (var request in await _db.CustomDesignRequests.Where(r => r.ConvertedOrderId == order.Id).ToListAsync(ct))
+            {
+                request.Status = CustomRequestStatus.Cancelled;
+                request.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            }
             // Seller-caused delay: reserve the remaining received funds for review; never invent a bank payout.
             var alreadyReserved = await _db.RefundRecords.Where(r => r.OrderId == order.Id && r.Status != RefundStatus.Rejected)
                 .SumAsync(r => (long?)r.AmountVnd, ct) ?? 0;
@@ -601,7 +619,10 @@ public sealed class FrontendCompletionService
         else if (c.ProposedNewDeadline.HasValue)
         {
             var custom = await _db.CustomDesignRequests.Where(r => r.ConvertedOrderId == order.Id).ToListAsync(ct);
-            foreach (var request in custom) request.DesiredDate = c.ProposedNewDeadline;
+            if (custom.Any(r => !r.CommitmentSatisfiedAtUtc.HasValue))
+                throw new DomainException("COMMITMENT_CLOCK_UNKNOWN", "A confirmed custom agreement is required to change its commitment deadline.", StatusCodes.Status409Conflict);
+            foreach (var request in custom)
+                request.CommittedDeadlineUtc = CustomCommitmentDeadline.EndOfVietnamDayUtc(c.ProposedNewDeadline.Value);
 
         }
         c.UpdatedAtUtc = DateTimeOffset.UtcNow;

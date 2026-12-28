@@ -42,4 +42,11 @@ jobs:
       - name: Run xUnit + PostgreSQL integration tests
         env:
           DECOREX_TEST_CONNECTION: Host=127.0.0.1;Port=5432;Database=decorex_test;Username=postgres;Password=postgres_dev_only
-        run: dotnet test Decorex.slnx --no-build --configuration Release --verbosity normal
+        run: dotnet test Decorex.slnx --no-build --configuration Release --logger "console;verbosity=minimal" --logger "trx;LogFileName=backend-tests.trx" --results-directory TestResults
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-results
+          path: TestResults/*.trx
+          if-no-files-found: warn

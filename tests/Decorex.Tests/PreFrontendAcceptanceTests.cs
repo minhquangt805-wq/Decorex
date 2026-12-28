@@ -164,6 +164,11 @@ public sealed class PreFrontendAcceptanceTests : IAsyncLifetime
         var same = (await confirm2.Content.ReadFromJsonAsync<RefundRecordDto>(JsonOpts))!;
         Assert.Equal(executed.Id, same.Id);
         Assert.Equal(executed.ExecutedAtUtc, same.ExecutedAtUtc);
+        Assert.Equal(refund.CreatedAtUtc, executed.CreatedAtUtc);
+        Assert.Equal(executed.CreatedAtUtc, same.CreatedAtUtc);
+        Assert.NotNull(executed.ExecutedAtUtc);
+        Assert.Equal(0, executed.ExecutedAtUtc.Value.UtcTicks % TimeSpan.TicksPerMicrosecond);
+        Assert.Equal(0, executed.CreatedAtUtc.UtcTicks % TimeSpan.TicksPerMicrosecond);
         var conflicting = await seller.PostAsync($"/api/v1/refunds/{refund.Id}/confirm-payout?externalReference=DIFFERENT-EVIDENCE", null);
         Assert.Equal(HttpStatusCode.BadRequest, conflicting.StatusCode);
         var finalOrder = await customer1.GetFromJsonAsync<OrderDetailDto>($"/api/v1/orders/{order.Id}", JsonOpts);

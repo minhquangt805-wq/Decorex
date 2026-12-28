@@ -236,6 +236,9 @@ public class CustomDesignRequest
     public DateOnly? DesiredDate { get; set; }
     public CustomRequestStatus Status { get; set; } = CustomRequestStatus.Submitted;
     public Guid? ConvertedOrderId { get; set; }
+    // Immutable commitment clock and separately version-adjustable deadline, distinct from the customer's requested date.
+    public DateTimeOffset? CommitmentSatisfiedAtUtc { get; set; }
+    public DateTimeOffset? CommittedDeadlineUtc { get; set; }
     public DateTimeOffset? ProductionStartedAtUtc { get; set; }
     public bool PausedForAmendment { get; set; }
     public DateTimeOffset? CustomerLastReadAtUtc { get; set; }

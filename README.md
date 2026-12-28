@@ -2,7 +2,7 @@
 
 **Stack:** ASP.NET Core Web API (.NET 10) · PostgreSQL 16 · Entity Framework Core 10 · ASP.NET Core Identity · SignalR · xUnit · Modular Monolith  
 **Future Frontend:** Next.js + React + TypeScript (visual UI intentionally deferred; **no Blazor**)  
-**Status:** Core-only handover for frontend development, not production activation. Independent business audit and provider-hosted smoke verification covered Gmail SMTP delivery, Cloudflare Workers Free model inference, SePay sandbox webhooks, and GHN staging quote, create and readback. Latest Debug and Release: 115/115 test methods each; no real money, dispatch or customer data. See [provider evidence and remaining activation gates](docs/LIVE_PROVIDER_VERIFICATION.md) and [independent acceptance boundaries](docs/DOT_ACCEPTANCE_STATUS.md). No visual UI, runtime data or real credentials included.
+**Status:** Core-only handover for frontend development, not production activation. Independent business audit and provider-hosted smoke verification covered Gmail SMTP delivery, Cloudflare Workers Free model inference, SePay sandbox webhooks, and GHN staging quote, create and readback. Latest Debug and Release: 123/123 test methods each; no real money, dispatch or customer data. See [provider evidence and remaining activation gates](docs/LIVE_PROVIDER_VERIFICATION.md), [adversarial acceptance gate](docs/CORE_ADVERSARIAL_GATE.md) and [independent acceptance boundaries](docs/DOT_ACCEPTANCE_STATUS.md). No visual UI, runtime data or real credentials included.
 
 ---
 

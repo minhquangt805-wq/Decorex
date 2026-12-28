@@ -314,6 +314,10 @@ public sealed class CheckoutPaymentShippingService
         var (appliedVouchers, goodsDiscountVnd, shippingDiscountVnd) = await ValidateVoucherSetAsync(
             customerId, requestedCodes, catalogSubtotal, customSubtotal, rawShippingFee, ct);
 
+        var voucherAllocations = new Dictionary<Guid, long>();
+        ComputeVoucherSetDiscounts(appliedVouchers, catalogSubtotal, customSubtotal, rawShippingFee, voucherAllocations);
+        var voucherEntitlements = appliedVouchers.Select(v => new VoucherEntitlementSnapshot(
+            v.Id, v.Code, VoucherTermsFingerprint(v), voucherAllocations[v.Id])).ToArray();
         var shippingFee = Math.Max(0, rawShippingFee - shippingDiscountVnd);
         var total = subtotal - goodsDiscountVnd + shippingFee;
         var (immediateOnline, codBalance) = ComputePaymentSplit(settings, lines, customQuote, goodsDiscountVnd, total, req.PreferCodForRemainingBalance);
@@ -361,7 +365,12 @@ public sealed class CheckoutPaymentShippingService
                 settings.CustomOrderDepositPercent,
                 PaymentHoldMinutes = holdMinutes,
                 settings.SettingsVersion,
-                PublishedLegalPolicies = publishedPolicies
+                PublishedLegalPolicies = publishedPolicies,
+                AppliedVoucherEntitlements = voucherEntitlements,
+                CustomAgreement = customRequest is not null && customQuote is not null
+                    ? new CustomAgreementSnapshot(customRequest.Id, customQuote.Id, customQuote.VersionNumber,
+                        customQuote.ApprovedDesignRevisionId, customQuote.ItemPriceVnd, customQuote.DepositRequiredVnd)
+                    : null
             })
         };
 
@@ -553,11 +562,13 @@ public sealed class CheckoutPaymentShippingService
                 VoucherId = voucher.Id,
                 OrderId = order.Id,
                 CustomerId = customerId,
-                DiscountAppliedVnd = voucher.Group == VoucherGroup.Shipping ? shippingDiscountVnd : goodsDiscountVnd
+                DiscountAppliedVnd = voucherAllocations[voucher.Id]
             });
         }
 
         _db.Orders.Add(order);
+        if (order.HasCustomItems)
+            await CustomCommitmentDeadline.StageAsync(_db, order, DateTimeOffset.UtcNow, ct);
         if (cartItemsToRemove.Count > 0)
         {
             _db.CartItems.RemoveRange(cartItemsToRemove);
@@ -724,7 +735,7 @@ public sealed class CheckoutPaymentShippingService
                     var effectiveTransferUtc = _paymentProvider.NormalizeEffectiveTransferTimeUtc(payload.TransactionDate);
                     DateTimeOffset? holdDeadlineUtc = releasedReservations.Count > 0
                         ? releasedReservations.Min(r => r.ExpiresAtUtc)
-                        : null;
+                        : lateOrder.HasCustomItems && lateOrder.Items.All(i => i.IsCustom) ? lateExpired.ExpiresAtUtc : null;
                     var isTimelyTransfer = effectiveTransferUtc.HasValue &&
                         holdDeadlineUtc.HasValue &&
                         effectiveTransferUtc.Value >= lateExpired.CreatedAtUtc && effectiveTransferUtc.Value < holdDeadlineUtc.Value;
@@ -734,52 +745,119 @@ public sealed class CheckoutPaymentShippingService
                         payload.TransferAmount == lateRemaining &&
                         lateOrder.Status == OrderStatus.Cancelled && !lateOrder.LargeQuantityRequestId.HasValue;
 
+                    CustomDesignRequest? restoredCustom = null;
+                    if (canReacquire && lateOrder.HasCustomItems)
+                    {
+                        // Expiry can release the converted request. Re-link only the exact original
+                        // agreement, never a request the customer has already converted elsewhere.
+                        CustomAgreementSnapshot? agreement = null;
+                        try
+                        {
+                            using var snapshot = JsonDocument.Parse(lateOrder.PolicySnapshotJson ?? "{}");
+                            if (snapshot.RootElement.TryGetProperty("CustomAgreement", out var savedAgreement))
+                                agreement = savedAgreement.Deserialize<CustomAgreementSnapshot>();
+                        }
+                        catch (JsonException) { canReacquire = false; }
+                        if (agreement is null) canReacquire = false;
+                        else
+                        {
+                            var item = lateOrder.Items.SingleOrDefault(i => i.IsCustom && i.CustomRequestId == agreement.RequestId);
+                            var request = await _db.CustomDesignRequests.Include(r => r.Quotes).Include(r => r.Revisions)
+                                .SingleOrDefaultAsync(r => r.Id == agreement.RequestId && r.CustomerId == lateOrder.CustomerId, ct);
+                            var quote = request?.Quotes.OrderByDescending(q => q.VersionNumber).FirstOrDefault();
+                            var design = request?.Revisions.OrderByDescending(r => r.VersionNumber).FirstOrDefault();
+                            if (item is null || request is null || request.ConvertedOrderId.HasValue ||
+                                request.Status != CustomRequestStatus.QuoteAccepted || request.PausedForAmendment ||
+                                quote is null || !quote.IsAcceptedByCustomer || !quote.AcceptedAtUtc.HasValue || quote.ChangesRequestedAtUtc.HasValue ||
+                                quote.Id != agreement.QuoteId || quote.VersionNumber != agreement.QuoteVersion ||
+                                quote.ItemPriceVnd != agreement.ItemPriceVnd || quote.DepositRequiredVnd != agreement.DepositRequiredVnd ||
+                                design is null || !design.IsApprovedByCustomer || design.ChangesRequestedAtUtc.HasValue ||
+                                design.Id != agreement.RevisionId || quote.ApprovedDesignRevisionId != agreement.RevisionId)
+                                canReacquire = false;
+                            else restoredCustom = request;
+                        }
+                    }
+
+                    if (canReacquire)
+                    {
+                        var expectedStock = lateOrder.Items.Where(i => !i.IsCustom && i.VariantId.HasValue)
+                            .GroupBy(i => (i.VariantId!.Value, i.IsBackorder)).ToDictionary(g => g.Key, g => g.Sum(i => i.Quantity));
+                        var actualStock = releasedReservations.Where(r => !r.IsDispatched)
+                            .GroupBy(r => (r.VariantId, r.IsBackorderAllocation)).ToDictionary(g => g.Key, g => g.Sum(r => r.Quantity));
+                        if (releasedReservations.Any(r => r.IsDispatched) || expectedStock.Count != actualStock.Count ||
+                            expectedStock.Any(x => actualStock.GetValueOrDefault(x.Key) != x.Value))
+                            canReacquire = false;
+                    }
+
                     var reacquirePlan = new List<(StockReservation Res, ProductVariant Variant)>();
                     var currentGlobalBackorders = await _db.ProductVariants.SumAsync(x => x.BackorderUsedQty, ct);
                     var pendingGlobalBackorders = 0;
+                    var plannedStock = new Dictionary<Guid, int>();
+                    var plannedBackorders = new Dictionary<Guid, int>();
                     if (canReacquire)
                     {
                         foreach (var r in releasedReservations)
                         {
-                            var v = await _db.ProductVariants.FindAsync(new object[] { r.VariantId }, ct);
-                            if (v is null || !v.IsActive) { canReacquire = false; break; }
+                            var v = await _db.ProductVariants.Include(x => x.Product).SingleOrDefaultAsync(x => x.Id == r.VariantId, ct);
+                            if (v is null || !v.IsActive || !v.Product.IsPublished || v.Product.IsDiscontinued || r.Quantity <= 0)
+                            { canReacquire = false; break; }
                             if (r.IsBackorderAllocation)
                             {
-                                if (!v.AllowBackorder || (v.BackorderCapacityLimit - v.BackorderUsedQty) < r.Quantity)
+                                if (!v.AllowBackorder || (v.BackorderCapacityLimit - v.BackorderUsedQty - plannedBackorders.GetValueOrDefault(v.Id)) < r.Quantity)
                                 { canReacquire = false; break; }
                                 if (settings.GlobalBackorderCapacityLimit > 0 && currentGlobalBackorders + pendingGlobalBackorders + r.Quantity > settings.GlobalBackorderCapacityLimit)
                                 { canReacquire = false; break; }
                                 pendingGlobalBackorders += r.Quantity;
+                                plannedBackorders[v.Id] = plannedBackorders.GetValueOrDefault(v.Id) + r.Quantity;
                             }
                             else
                             {
-                                if (v.AvailableQty < r.Quantity) { canReacquire = false; break; }
+                                if (v.AvailableQty - plannedStock.GetValueOrDefault(v.Id) < r.Quantity) { canReacquire = false; break; }
+                                plannedStock[v.Id] = plannedStock.GetValueOrDefault(v.Id) + r.Quantity;
                             }
                             reacquirePlan.Add((r, v));
                         }
                     }
 
                     // A-P1-5 / X02: Re-validate & re-acquire original voucher entitlements atomically under the same lock!
-                    var vouchersToReacquire = new List<Voucher>();
+                    var vouchersToReacquire = new List<(Voucher Voucher, long DiscountVnd)>();
                     if (canReacquire)
                     {
                         var appliedCodes = new List<string>();
-                        if (!string.IsNullOrWhiteSpace(lateOrder.AppliedVoucherCodesJson))
+                        List<VoucherEntitlementSnapshot>? terms = null;
+                        try
                         {
-                            appliedCodes = JsonSerializer.Deserialize<List<string>>(lateOrder.AppliedVoucherCodesJson) ?? new List<string>();
+                            if (!string.IsNullOrWhiteSpace(lateOrder.AppliedVoucherCodesJson))
+                                appliedCodes = JsonSerializer.Deserialize<List<string>>(lateOrder.AppliedVoucherCodesJson) ?? [];
+                            else if (!string.IsNullOrWhiteSpace(lateOrder.AppliedVoucherCode))
+                                appliedCodes.Add(lateOrder.AppliedVoucherCode);
+                            using var snapshot = JsonDocument.Parse(lateOrder.PolicySnapshotJson ?? "{}");
+                            if (snapshot.RootElement.TryGetProperty("AppliedVoucherEntitlements", out var saved))
+                                terms = saved.Deserialize<List<VoucherEntitlementSnapshot>>();
                         }
-                        else if (!string.IsNullOrWhiteSpace(lateOrder.AppliedVoucherCode))
-                        {
-                            appliedCodes.Add(lateOrder.AppliedVoucherCode);
-                        }
-
+                        catch (JsonException) { canReacquire = false; }
+                        // Older orders lack the exact original terms: preserve verified money for
+                        // review rather than revive an expired voucher under a modified agreement.
+                        if (appliedCodes.Count > 0 && (terms is null || terms.Count != appliedCodes.Count ||
+                            terms.Select(t => t.Code).Distinct(StringComparer.OrdinalIgnoreCase).Count() != terms.Count))
+                            canReacquire = false;
                         var nowUtc = DateTimeOffset.UtcNow;
                         foreach (var code in appliedCodes.Distinct(StringComparer.OrdinalIgnoreCase))
                         {
-                            var vch = await _db.Vouchers.FirstOrDefaultAsync(x => x.Code == code, ct);
-                            if (vch is null || !vch.IsActive || nowUtc < vch.StartsAtUtc || nowUtc > vch.ExpiresAtUtc)
+                            if (!canReacquire) break;
+                            var saved = terms?.SingleOrDefault(t => string.Equals(t.Code, code, StringComparison.OrdinalIgnoreCase));
+                            var vch = saved is null ? null : await _db.Vouchers.FirstOrDefaultAsync(x => x.Id == saved.Id && x.Code == code, ct);
+                            if (vch is null || saved is null || saved.DiscountVnd < 0 || !vch.IsActive ||
+                                nowUtc < vch.StartsAtUtc || nowUtc > vch.ExpiresAtUtc ||
+                                !string.Equals(saved.TermsFingerprint, VoucherTermsFingerprint(vch), StringComparison.Ordinal) ||
+                                (vch.IsPrivate && !string.Equals(vch.AssignedCustomerId, lateOrder.CustomerId, StringComparison.Ordinal)))
                             { canReacquire = false; break; }
-
+                            if (!string.IsNullOrWhiteSpace(vch.RequiredTierCode))
+                            {
+                                var (customerTier, requiredTier) = await ResolveTierEligibilityAsync(lateOrder.CustomerId, vch.RequiredTierCode, ct);
+                                if (requiredTier is null || customerTier is null || customerTier.DisplayOrder < requiredTier.DisplayOrder)
+                                { canReacquire = false; break; }
+                            }
                             var alreadyRedeemedForOrder = await _db.VoucherRedemptions.AnyAsync(
                                 vr => vr.VoucherId == vch.Id && vr.OrderId == lateOrder.Id, ct);
                             if (!alreadyRedeemedForOrder)
@@ -790,21 +868,22 @@ public sealed class CheckoutPaymentShippingService
                                     vr => vr.VoucherId == vch.Id && vr.CustomerId == lateOrder.CustomerId, ct);
                                 if (custUses >= vch.PerCustomerLimit)
                                 { canReacquire = false; break; }
-                                vouchersToReacquire.Add(vch);
+                                vouchersToReacquire.Add((vch, saved.DiscountVnd));
                             }
                         }
                     }
 
                     if (canReacquire)
                     {
-                        foreach (var vch in vouchersToReacquire)
+                        foreach (var (vch, discountVnd) in vouchersToReacquire)
                         {
                             vch.UsedCount += 1;
                             _db.VoucherRedemptions.Add(new VoucherRedemption
                             {
                                 VoucherId = vch.Id,
                                 OrderId = lateOrder.Id,
-                                CustomerId = lateOrder.CustomerId
+                                CustomerId = lateOrder.CustomerId,
+                                DiscountAppliedVnd = discountVnd
                             });
                         }
 
@@ -854,6 +933,12 @@ public sealed class CheckoutPaymentShippingService
                         lateOrder.PaidAmountVnd += lateAlloc; // Strictly allocated amount only!
                         lateOrder.Status = OrderStatus.Confirmed;
                         lateOrder.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                        if (restoredCustom is not null)
+                        {
+                            restoredCustom.ConvertedOrderId = lateOrder.Id;
+                            restoredCustom.Status = CustomRequestStatus.ConvertedToOrder;
+                            restoredCustom.UpdatedAtUtc = lateOrder.UpdatedAtUtc;
+                        }
 
                         var lateExcess = payload.TransferAmount - lateAlloc;
                         if (lateExcess > 0)
@@ -872,6 +957,8 @@ public sealed class CheckoutPaymentShippingService
                             });
                         }
 
+                        if (lateOrder.HasCustomItems)
+                            await CustomCommitmentDeadline.StageAsync(_db, lateOrder, DateTimeOffset.UtcNow, ct);
                         await StagePaymentNoticeAsync(lateOrder, lateTx.Id.ToString(), "N12", "Thanh toán đã xác minh", "Payment verified", ct);
                         await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
                         await _db.SaveChangesAsync(ct);
@@ -1019,6 +1106,8 @@ public sealed class CheckoutPaymentShippingService
             }
             order.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
+            if (order.HasCustomItems)
+                await CustomCommitmentDeadline.StageAsync(_db, order, DateTimeOffset.UtcNow, ct);
             await StagePaymentNoticeAsync(order, paymentTx.Id.ToString(), "N12", "Thanh toán đã xác minh", "Payment verified", ct);
             if (matched.Status == ObligationStatus.PartiallyPaid || excess > 0)
                 await StagePaymentNoticeAsync(order, paymentTx.Id.ToString(), "N13", "Thanh toán cần đối soát", "Payment requires reconciliation", ct);
@@ -1265,17 +1354,15 @@ public sealed class CheckoutPaymentShippingService
                     if (order.Obligations.Any(o => o.Type == ObligationType.PendingEstimateShipping && o.Status == ObligationStatus.AwaitingCustomerApproval))
                         throw new DomainException("CUSTOM_SHIPPING_NOT_FINALIZED", "Finalize custom shipping estimate before dispatch.", StatusCodes.Status409Conflict);
                     var customReqIds = order.Items.Where(i => i.CustomRequestId.HasValue).Select(i => i.CustomRequestId!.Value).Distinct().ToList();
-                    if (customReqIds.Count > 0)
-                    {
-                        var unapproved = await _db.CustomDesignRequests.AnyAsync(
-                            r => customReqIds.Contains(r.Id) && r.Status != CustomRequestStatus.ProofApproved, ct);
-                        if (unapproved)
-                        {
-                            throw new DomainException("CUSTOM_PROOF_APPROVAL_REQUIRED",
-                                "Custom order cannot be dispatched until the customer approves the finished product proof (B05).",
-                                StatusCodes.Status409Conflict);
-                        }
-                    }
+                    if (await _db.CustomDesignRequests.AnyAsync(r => customReqIds.Contains(r.Id) && r.PausedForAmendment, ct))
+                        throw new DomainException("CUSTOM_AMENDMENT_PENDING", "A pending custom amendment must be accepted or rejected before dispatch.", StatusCodes.Status409Conflict);
+                    var approvedCount = await _db.CustomDesignRequests.CountAsync(
+                        r => customReqIds.Contains(r.Id) && r.ConvertedOrderId == order.Id &&
+                            r.CustomerId == order.CustomerId && r.Status == CustomRequestStatus.ProofApproved, ct);
+                    if (customReqIds.Count == 0 || approvedCount != customReqIds.Count)
+                        throw new DomainException("CUSTOM_PROOF_APPROVAL_REQUIRED",
+                            "Custom order cannot be dispatched until the customer approves the finished product proof (B05).",
+                            StatusCodes.Status409Conflict);
                 }
             }
 
@@ -2597,22 +2684,18 @@ public sealed class CheckoutPaymentShippingService
                 .Include(c => c.Items).ThenInclude(i => i.Variant).ThenInclude(v => v.PackingProfile)
                 .FirstOrDefaultAsync(c => c.CustomerId == customerId, ct);
 
-            if (cart is not null && cart.Items.Count > 0)
+            var requested = selectedCartItemIds?.Distinct().ToArray();
+            var chosen = cart?.Items.Where(i => requested is not { Length: > 0 } || requested.Contains(i.Id)).ToList() ?? [];
+            if (requested is { Length: > 0 } && chosen.Count != requested.Length)
+                throw new DomainException("SELECTED_CART_ITEMS_NOT_FOUND", "A selected cart item is missing or is not in your cart. Refresh and select again.", StatusCodes.Status409Conflict);
+
+            foreach (var ci in chosen)
             {
-                var chosen = selectedCartItemIds is { Count: > 0 }
-                    ? cart.Items.Where(i => selectedCartItemIds.Contains(i.Id)).ToList()
-                    : cart.Items.ToList();
-
-                if (selectedCartItemIds is { Count: > 0 } && chosen.Count == 0 && !customRequestId.HasValue)
-                {
-                    throw new DomainException("SELECTED_CART_ITEMS_NOT_FOUND", "None of the selected cart items were found.");
-                }
-
-                foreach (var ci in chosen)
-                {
-                    lines.Add(new CheckoutLineSource(ci.Variant, ci.Quantity));
-                    cartItemsToRemove.Add(ci);
-                }
+                if (!ci.Variant.IsActive || !ci.Variant.Product.IsPublished || ci.Variant.Product.IsDiscontinued ||
+                    ci.Variant.Product.Kind == ProductKind.CustomTemplate || ci.Quantity <= 0)
+                    throw new DomainException("PRODUCT_NOT_AVAILABLE_FOR_SALE", "A selected cart item is no longer available. Refresh your cart.", StatusCodes.Status409Conflict);
+                lines.Add(new CheckoutLineSource(ci.Variant, ci.Quantity));
+                cartItemsToRemove.Add(ci);
             }
         }
 
@@ -2620,15 +2703,21 @@ public sealed class CheckoutPaymentShippingService
         CustomQuote? customQuote = null;
         if (customRequestId.HasValue)
         {
-            customReq = await _db.CustomDesignRequests.Include(r => r.Quotes)
+            customReq = await _db.CustomDesignRequests.Include(r => r.Quotes).Include(r => r.Revisions)
                 .FirstOrDefaultAsync(r => r.Id == customRequestId.Value && r.CustomerId == customerId, ct)
                 ?? throw new KeyNotFoundException("Custom design request not found.");
             if (customReq.ConvertedOrderId.HasValue)
             {
                 throw new DomainException("CUSTOM_QUOTE_ALREADY_CONVERTED", "This custom design request has already been converted to an order.", StatusCodes.Status409Conflict);
             }
-            customQuote = customReq.Quotes.OrderByDescending(q => q.VersionNumber).FirstOrDefault(q => q.IsAcceptedByCustomer)
-                ?? throw new DomainException("CUSTOM_QUOTE_NOT_ACCEPTED", "Custom design request does not have an accepted quote.");
+            customQuote = customReq.Quotes.OrderByDescending(q => q.VersionNumber).FirstOrDefault();
+            var currentDesign = customReq.Revisions.OrderByDescending(r => r.VersionNumber).FirstOrDefault();
+            if (customReq.Status != CustomRequestStatus.QuoteAccepted || customQuote is null ||
+                !customQuote.IsAcceptedByCustomer || !customQuote.AcceptedAtUtc.HasValue ||
+                customQuote.ChangesRequestedAtUtc.HasValue ||
+                currentDesign is null || !currentDesign.IsApprovedByCustomer || currentDesign.ChangesRequestedAtUtc.HasValue ||
+                currentDesign.Id != customQuote.ApprovedDesignRevisionId)
+                throw new DomainException("CUSTOM_QUOTE_NOT_ACCEPTED", "Checkout requires the current accepted quote and its exact approved design revision.", StatusCodes.Status409Conflict);
         }
 
         if (lines.Count == 0 && customQuote is null)
@@ -2688,7 +2777,7 @@ public sealed class CheckoutPaymentShippingService
             if (!string.IsNullOrWhiteSpace(v.RequiredTierCode))
             {
                 var (customerRule, requiredRule) = await ResolveTierEligibilityAsync(customerId, v.RequiredTierCode, ct);
-                if (requiredRule is not null && (customerRule is null || customerRule.DisplayOrder < requiredRule.DisplayOrder))
+                if (requiredRule is null || customerRule is null || customerRule.DisplayOrder < requiredRule.DisplayOrder)
                     throw new DomainException("VOUCHER_TIER_REQUIRED", $"Voucher '{normalized}' requires membership tier '{v.RequiredTierCode}'.");
             }
 
@@ -2717,7 +2806,7 @@ public sealed class CheckoutPaymentShippingService
         if (!string.IsNullOrWhiteSpace(v.RequiredTierCode))
         {
             var (customerRule, requiredRule) = await ResolveTierEligibilityAsync(customerId, v.RequiredTierCode, ct);
-            if (requiredRule is not null && (customerRule is null || customerRule.DisplayOrder < requiredRule.DisplayOrder)) return false;
+            if (requiredRule is null || customerRule is null || customerRule.DisplayOrder < requiredRule.DisplayOrder) return false;
         }
         return true;
     }
@@ -2755,8 +2844,21 @@ public sealed class CheckoutPaymentShippingService
             : csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+    private sealed record CustomAgreementSnapshot(Guid RequestId, Guid QuoteId, int QuoteVersion, Guid? RevisionId, long ItemPriceVnd, long DepositRequiredVnd);
+    private sealed record VoucherEntitlementSnapshot(Guid Id, string Code, string TermsFingerprint, long DiscountVnd);
+
+    // Immutable entitlement proof stored with the order, independent of later Seller edits.
+    private static string VoucherTermsFingerprint(Voucher v) => Convert.ToHexString(
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            v.Id, v.Code, v.Group, v.DiscountType, v.DiscountValue, v.MaxDiscountVnd, v.MinOrderSubtotalVnd,
+            v.UsageLimit, v.PerCustomerLimit, v.AllowCustomItems, v.IsPrivate, v.AssignedCustomerId,
+            v.IncompatibleWithGroupsCsv, v.RequiredTierCode, v.IsActive, v.StartsAtUtc, v.ExpiresAtUtc
+        }))));
+
     private static (long GoodsDiscountVnd, long ShippingDiscountVnd) ComputeVoucherSetDiscounts(
-        IReadOnlyList<Voucher> vouchers, long catalogSubtotal, long customSubtotal, long shippingFee)
+        IReadOnlyList<Voucher> vouchers, long catalogSubtotal, long customSubtotal, long shippingFee,
+        Dictionary<Guid, long>? allocations = null)
     {
         long goodsDiscount = 0;
         long shippingDiscount = 0;
@@ -2764,6 +2866,7 @@ public sealed class CheckoutPaymentShippingService
 
         foreach (var v in vouchers.OrderBy(x => x.Group))
         {
+            var before = v.Group == VoucherGroup.Shipping ? shippingDiscount : goodsDiscount;
             if (v.Group == VoucherGroup.Shipping)
             {
                 long d = v.DiscountType == VoucherDiscountType.FixedVnd
@@ -2782,6 +2885,8 @@ public sealed class CheckoutPaymentShippingService
                 if (v.MaxDiscountVnd.HasValue) d = Math.Min(d, v.MaxDiscountVnd.Value);
                 goodsDiscount = Math.Min(totalGoods, goodsDiscount + Math.Min(d, remainingBase));
             }
+            if (allocations is not null)
+                allocations[v.Id] = (v.Group == VoucherGroup.Shipping ? shippingDiscount : goodsDiscount) - before;
         }
         return (goodsDiscount, shippingDiscount);
     }
@@ -2931,6 +3036,14 @@ public sealed class CheckoutPaymentShippingService
     private static AfterSalesCaseDto ToCaseDto(AfterSalesCase c) =>
         new(c.Id, c.OrderId, c.OpenedByUserId, c.Type, c.Status, c.Reason, c.InspectionPassed, c.StockRestored, c.ResolutionNotes, c.CreatedAtUtc, c.OrderItemId, c.AffectedQty);
 
+    // PostgreSQL timestamptz stores microsecond precision, while .NET may generate
+    // 100-nanosecond ticks (notably on Linux). Return the persisted precision even
+    // on the initial response, so exact idempotent retries have identical timestamps.
+    private static DateTimeOffset RefundTimestamp(DateTimeOffset value) =>
+        new(value.UtcTicks - value.UtcTicks % TimeSpan.TicksPerMicrosecond, TimeSpan.Zero);
+
     private static RefundRecordDto ToRefundDto(RefundRecord r) =>
-        new(r.Id, r.OrderId, r.AfterSalesCaseId, r.IdempotencyKey, r.AmountVnd, r.Status, r.ExecutionMode, r.ExternalReference, r.CreatedAtUtc, r.ExecutedAtUtc, r.ExecutionAttempt, r.LastFailureReason);
+        new(r.Id, r.OrderId, r.AfterSalesCaseId, r.IdempotencyKey, r.AmountVnd, r.Status, r.ExecutionMode, r.ExternalReference,
+            RefundTimestamp(r.CreatedAtUtc), r.ExecutedAtUtc is { } executed ? RefundTimestamp(executed) : null,
+            r.ExecutionAttempt, r.LastFailureReason);
 }

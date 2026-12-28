@@ -215,8 +215,15 @@ public sealed class DurableNotificationAcceptanceTests(DecorexApiFactory factory
             await migrator.MigrateAsync("20261228024044_017_DurableNotificationSourcesAndConsent");
             var requestA = new CustomDesignRequest { CustomerId = "migration-fixture", Title = "A", BriefDescription = "A" };
             var requestB = new CustomDesignRequest { CustomerId = "migration-fixture", Title = "B", BriefDescription = "B" };
-            db.CustomDesignRequests.AddRange(requestA, requestB);
-            await db.SaveChangesAsync();
+            // Seed the *historical* migration 017 schema, not the current EF entity mapping.
+            // New nullable columns (such as the commitment clock in migration 028) do not exist yet.
+            foreach (var request in new[] { requestA, requestB })
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO "CustomDesignRequests" ("Id", "CustomerId", "Title", "BriefDescription", "Quantity", "Status",
+                        "PausedForAmendment", "ReminderCount", "CreatedAtUtc", "UpdatedAtUtc")
+                    VALUES ({request.Id}, {request.CustomerId}, {request.Title}, {request.BriefDescription}, {request.Quantity},
+                        {(int)request.Status}, {request.PausedForAmendment}, {request.ReminderCount}, {request.CreatedAtUtc}, {request.UpdatedAtUtc});
+                    """);
             var seedMessageId = Guid.NewGuid();
             var conflictingId = Guid.NewGuid();
             var timestamp = DateTimeOffset.UtcNow;
@@ -234,6 +241,8 @@ public sealed class DurableNotificationAcceptanceTests(DecorexApiFactory factory
             var restored = await db.CustomDesignRequests.Include(r => r.Messages).SingleAsync(r => r.Id == requestA.Id);
             Assert.Equal(seedMessageId, Assert.Single(restored.Messages).Id);
             Assert.Equal(requestA.Id, restored.Messages.Single().CustomRequestId);
+            Assert.Null(restored.CommitmentSatisfiedAtUtc);
+            Assert.Null(restored.CommittedDeadlineUtc);
         }
         finally { await db.Database.EnsureDeletedAsync(); }
     }

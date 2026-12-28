@@ -453,6 +453,7 @@ public sealed class OperationalMaintenanceService
         if (excessVnd > 0 || targetOb.Status == ObligationStatus.PartiallyPaid)
             await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N13", txRecord.Id.ToString(), "Order", order.Id.ToString(),
                 $"/seller/orders/{order.Id}", "Thanh toán cần đối soát thêm", "Payment has outstanding reconciliation", CommerceNotifications.EmailMode.None, ct);
+        await CustomCommitmentDeadline.StageAsync(_db, order, DateTimeOffset.UtcNow, ct);
         await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
 
         await _db.SaveChangesAsync(ct);
@@ -1099,6 +1100,8 @@ public sealed class OperationalMaintenanceService
     public async Task<(int RemindersSent, int DelayCasesOpened)> RunCustomRemindersAndDelayDetectionAsync(DateTimeOffset? nowOverrideUtc, CancellationToken ct)
     {
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        // Match commerce proposal/response lock so a changed deadline is never observed mid-decision.
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
         await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042010);", ct);
         var now = nowOverrideUtc ?? DateTimeOffset.UtcNow;
         int reminders = 0;
@@ -1156,16 +1159,21 @@ public sealed class OperationalMaintenanceService
                 "PaymentObligation", item.ob.Id.ToString(), $"/account/orders/{item.ob.OrderId}", "Khoản thanh toán sắp đến hạn",
                 "Payment obligation due soon", CommerceNotifications.EmailMode.Optional, ct);
 
-        // J07: Overdue InProduction custom requests -> open DeadlineDelay case ONCE (never unilaterally alter deadline!)
-        var todayVn = DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(7)).DateTime);
+        // J07: Open once per exact agreed deadline, not once per order lifetime.
         var overdue = await _db.CustomDesignRequests
-            .Where(r => r.Status == CustomRequestStatus.InProduction && r.DesiredDate.HasValue && r.DesiredDate.Value < todayVn && r.ConvertedOrderId.HasValue)
+            .Where(r => (r.Status == CustomRequestStatus.ConvertedToOrder || r.Status == CustomRequestStatus.InProduction ||
+                r.Status == CustomRequestStatus.ProofSubmitted) && r.CommittedDeadlineUtc.HasValue && r.CommittedDeadlineUtc.Value <= now &&
+                r.CommitmentSatisfiedAtUtc.HasValue && r.ConvertedOrderId.HasValue)
             .ToListAsync(ct);
         foreach (var req in overdue)
         {
             var orderId = req.ConvertedOrderId!.Value;
-            var exists = await _db.AfterSalesCases.AnyAsync(c => c.OrderId == orderId && c.Type == AfterSalesType.DeadlineDelay, ct);
-            if (!exists)
+            var episode = $"{req.Id:N}:{req.CommittedDeadlineUtc!.Value.UtcTicks}";
+            var sameEpisode = await _db.AuditEvents.AnyAsync(a => a.EntityType == "CustomCommitmentDeadlineEpisode" &&
+                a.EntityId == episode && a.Action == "DeadlineMissed", ct);
+            var openCase = await _db.AfterSalesCases.AnyAsync(c => c.OrderId == orderId && c.Type == AfterSalesType.DeadlineDelay &&
+                (c.Status == AfterSalesStatus.Open || c.Status == AfterSalesStatus.UnderReview || c.Status == AfterSalesStatus.InspectionPending), ct);
+            if (!sameEpisode && !openCase)
             {
                 var delayCase = new AfterSalesCase
                 {
@@ -1173,9 +1181,16 @@ public sealed class OperationalMaintenanceService
                     OpenedByUserId = "system:j07-delay-detector",
                     Type = AfterSalesType.DeadlineDelay,
                     Status = AfterSalesStatus.Open,
-                    Reason = $"Commitment target date ({req.DesiredDate:yyyy-MM-dd}) exceeded while custom request remains InProduction."
+                    Reason = $"Agreed commitment deadline ({req.CommittedDeadlineUtc:O}) exceeded before confirmed proof."
                 };
                 _db.AfterSalesCases.Add(delayCase);
+                _db.AuditEvents.Add(new AuditEvent
+                {
+                    ActorUserId = "system:j07-delay-detector", ActorRole = "System",
+                    EntityType = "CustomCommitmentDeadlineEpisode", EntityId = episode, Action = "DeadlineMissed",
+                    DetailsJson = JsonSerializer.Serialize(new { RequestId = req.Id, OrderId = orderId, CaseId = delayCase.Id, req.CommittedDeadlineUtc }),
+                    OccurredAtUtc = now
+                });
                 await CommerceNotifications.ToAccountAsync(_db, req.CustomerId, AppRoles.Customer, "N18", delayCase.Id.ToString(),
                     "AfterSalesCase", delayCase.Id.ToString(), $"/account/orders/{orderId}", "Đơn hàng đang chậm tiến độ", "Order deadline missed", CommerceNotifications.EmailMode.Optional, ct);
                 await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N18", delayCase.Id.ToString(),

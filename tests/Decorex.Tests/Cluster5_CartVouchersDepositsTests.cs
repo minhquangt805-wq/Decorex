@@ -7,6 +7,8 @@ using Decorex.Api.Contracts;
 using Decorex.Api.Data;
 using Decorex.Api.Domain.Enums;
 using Xunit;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Decorex.Tests;
 
@@ -86,6 +88,41 @@ public sealed class Cluster5_CartVouchersDepositsTests : IAsyncLifetime
 
         // Clean up remaining cart item
         await customer1.DeleteAsync($"/api/v1/cart/items/{cartAfterSelected.Items[0].ItemId}");
+    }
+
+    [Fact]
+    public async Task CheckoutRejectsStaleSelectionAndUnpublishedCartItemAtomically()
+    {
+        var customer = await LoginAsAsync(DevelopmentDataSeeder.Customer1Email);
+        var addresses = await customer.GetFromJsonAsync<List<CustomerAddressDto>>("/api/v1/addresses", JsonOpts);
+        var product = await _guest.GetFromJsonAsync<ProductDetailDto>("/api/v1/catalog/products/sunflower-crochet-bouquet", JsonOpts);
+        var variant = product!.Variants[0].Id;
+        var cart = await (await customer.PostAsJsonAsync("/api/v1/cart/items", new AddCartItemRequest(variant, 1)))
+            .Content.ReadFromJsonAsync<CartDto>(JsonOpts);
+        var itemId = cart!.Items.First(i => i.VariantId == variant).ItemId;
+        int before;
+        using (var scope = _factory.Services.CreateScope())
+            before = await scope.ServiceProvider.GetRequiredService<AppDbContext>().Orders.CountAsync();
+        var wrongSelection = await customer.PostAsJsonAsync("/api/v1/orders",
+            new PlaceOrderRequest(addresses![0].Id, SelectedCartItemIds: [itemId, Guid.NewGuid()]));
+        Assert.Equal(HttpStatusCode.Conflict, wrongSelection.StatusCode);
+        Assert.Contains("SELECTED_CART_ITEMS_NOT_FOUND", await wrongSelection.Content.ReadAsStringAsync());
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var v = await db.ProductVariants.Include(v => v.Product).SingleAsync(v => v.Id == variant);
+            v.Product.IsPublished = false; // Seller unpublishes after customer added the item.
+            await db.SaveChangesAsync();
+        }
+        var hidden = await customer.PostAsJsonAsync("/api/v1/orders",
+            new PlaceOrderRequest(addresses[0].Id, SelectedCartItemIds: [itemId]));
+        Assert.Equal(HttpStatusCode.Conflict, hidden.StatusCode);
+        Assert.Contains("PRODUCT_NOT_AVAILABLE_FOR_SALE", await hidden.Content.ReadAsStringAsync());
+        using var verify = _factory.Services.CreateScope();
+        var ctx = verify.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(before, await ctx.Orders.CountAsync());
+        Assert.True(await ctx.CartItems.AnyAsync(c => c.Id == itemId));
     }
 
     [Fact]

@@ -1186,5 +1186,5 @@ public sealed class CatalogAndCustomService
             r.Quotes.OrderBy(q => q.VersionNumber).Select(q => new CustomQuoteDto(q.Id, q.VersionNumber, q.ItemPriceVnd, q.EstimatedShippingVnd, q.DepositRequiredVnd, q.EstimatedLeadTimeDays, q.ExpiresAtUtc, q.IsAcceptedByCustomer, q.AcceptedAtUtc, q.ChangesRequestedAtUtc, q.ChangeRequestReason)).ToList(),
             r.Proofs.OrderBy(p => p.VersionNumber).Select(p => new FinishedProofDto(p.Id, p.VersionNumber, p.Notes, p.ProofMediaId, p.IsApprovedByCustomer, p.ApprovedAtUtc, ParseMediaIds(p.ProofMediaId, p.ProofMediaIdsJson), p.ChangesRequestedAtUtc, p.ChangeRequestReason)).ToList(),
             r.Quantity,
-            ParseMediaIds(null, r.ReferenceMediaIdsJson));
+            ParseMediaIds(null, r.ReferenceMediaIdsJson), r.CommitmentSatisfiedAtUtc, r.CommittedDeadlineUtc);
 }

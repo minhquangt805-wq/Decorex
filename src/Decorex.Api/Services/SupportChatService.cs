@@ -5,6 +5,7 @@ using Decorex.Api.Domain.Entities;
 using Decorex.Api.Domain.Enums;
 using Decorex.Api.Shared;
 using Decorex.Api.Shared.Hubs;
+using Decorex.Api.Shared.Adapters;
 using Decorex.Api.Shared.Security;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
@@ -18,11 +19,15 @@ public sealed class SupportChatService
 
     private readonly AppDbContext _db;
     private readonly IHubContext<CommerceHub> _hub;
+    private readonly CheckoutPaymentShippingService _checkout;
+    private readonly IPaymentProvider _payment;
 
-    public SupportChatService(AppDbContext db, IHubContext<CommerceHub> hub)
+    public SupportChatService(AppDbContext db, IHubContext<CommerceHub> hub, CheckoutPaymentShippingService checkout, IPaymentProvider payment)
     {
         _db = db;
         _hub = hub;
+        _checkout = checkout;
+        _payment = payment;
     }
 
     public async Task<SupportConversationDto> GetOrCreateMySupportConversationAsync(string customerId, CancellationToken ct)
@@ -267,172 +272,239 @@ public sealed class SupportChatService
     // --- Custom Design Production Guard & Post-Deposit Amendments (C46-C51 / G17-G18) ---
     public async Task<CustomRequestDetailDto> StartCustomProductionAsync(Guid customRequestId, string sellerId, CancellationToken ct)
     {
-        var req = await _db.CustomDesignRequests
-            .Include(r => r.Quotes)
-            .FirstOrDefaultAsync(r => r.Id == customRequestId, ct)
-            ?? throw new KeyNotFoundException("Custom design request not found.");
-
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        var req = await _db.CustomDesignRequests.Include(r => r.Quotes).Include(r => r.Revisions)
+            .SingleOrDefaultAsync(r => r.Id == customRequestId, ct) ?? throw new KeyNotFoundException("Custom design request not found.");
         if (!req.ConvertedOrderId.HasValue)
-        {
             throw new DomainException("CUSTOM_ORDER_REQUIRED", "Custom request must be converted to an order before starting production.", StatusCodes.Status409Conflict);
-        }
+        await _checkout.AcquireOrderLockAsync(req.ConvertedOrderId.Value, ct);
+        var order = await _db.Orders.Include(o => o.Obligations).Include(o => o.Items).Include(o => o.Shipments)
+            .SingleAsync(o => o.Id == req.ConvertedOrderId.Value, ct);
+        if (req.Status is not (CustomRequestStatus.ConvertedToOrder or CustomRequestStatus.InProduction) ||
+            order.Status is not (OrderStatus.PendingPayment or OrderStatus.Confirmed or OrderStatus.InProgress or OrderStatus.PartiallyShipped) ||
+            !HasUnhandedCustomParcel(order))
+            throw new DomainException("INVALID_PRODUCTION_STATE", "Cannot start production on a cancelled, dispatched, proof-approved or closed agreement.", StatusCodes.Status409Conflict);
         if (req.PausedForAmendment)
-        {
             throw new DomainException("AMENDMENT_PENDING", "Cannot start production while a post-deposit amendment proposal is pending customer approval.", StatusCodes.Status409Conflict);
-        }
-
-        var order = await _db.Orders.Include(o => o.Obligations).FirstOrDefaultAsync(o => o.Id == req.ConvertedOrderId.Value, ct)
-            ?? throw new KeyNotFoundException("Converted order not found.");
-
-        var requiredDeposit = order.Obligations
-            .Where(o => o.Type is ObligationType.FixedDeposit or ObligationType.MadeToOrderDeposit)
-            .Sum(o => o.AmountVnd);
-        if (requiredDeposit > 0 && order.PaidAmountVnd < requiredDeposit)
+        await EnsureProductionAgreementAndDepositAsync(req, order, ct);
+        if (await _db.AfterSalesCases.AnyAsync(c => c.OrderId == order.Id &&
+            (c.Type == AfterSalesType.Cancellation || c.Type == AfterSalesType.DeadlineDelay || c.Type == AfterSalesType.DeliveryDispute) &&
+            (c.Status == AfterSalesStatus.Open || c.Status == AfterSalesStatus.UnderReview || c.Status == AfterSalesStatus.InspectionPending || c.Status == AfterSalesStatus.Approved), ct))
+            throw new DomainException("ORDER_CASE_PENDING", "Resolve the blocking order case before starting production.", StatusCodes.Status409Conflict);
+        if (req.Status == CustomRequestStatus.InProduction && req.ProductionStartedAtUtc.HasValue &&
+            order.Status is OrderStatus.InProgress or OrderStatus.PartiallyShipped)
         {
-            throw new DomainException("DEPOSIT_NOT_VERIFIED",
-                $"Verified deposit of {requiredDeposit:N0} VND is required before starting custom production (paid: {order.PaidAmountVnd:N0} VND).",
-                StatusCodes.Status409Conflict);
+            await tx.CommitAsync(ct);
+            return await LoadCustomDetailAsync(req.Id, ct);
         }
-
+        if (order.Status is not (OrderStatus.Confirmed or OrderStatus.PartiallyShipped))
+            throw new DomainException("ORDER_NOT_CONFIRMED", "The agreement must have its committed payment verified before production.", StatusCodes.Status409Conflict);
         req.Status = CustomRequestStatus.InProduction;
         req.ProductionStartedAtUtc ??= DateTimeOffset.UtcNow;
         req.UpdatedAtUtc = DateTimeOffset.UtcNow;
-        order.Status = OrderStatus.InProgress;
+        if (order.Status != OrderStatus.PartiallyShipped)
+            order.Status = OrderStatus.InProgress;
         order.UpdatedAtUtc = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(ct);
-
+        await tx.CommitAsync(ct);
         return await LoadCustomDetailAsync(req.Id, ct);
+    }
+
+    private async Task<CustomQuote> EnsureProductionAgreementAndDepositAsync(CustomDesignRequest req, Order order, CancellationToken ct)
+    {
+        var quote = req.Quotes.OrderByDescending(q => q.VersionNumber).FirstOrDefault();
+        var revision = req.Revisions.OrderByDescending(r => r.VersionNumber).FirstOrDefault();
+        var line = order.Items.SingleOrDefault(i => i.IsCustom && i.CustomRequestId == req.Id);
+        if (order.CustomerId != req.CustomerId || !order.HasCustomItems || line is null || quote is null || revision is null ||
+            !quote.IsAcceptedByCustomer || !quote.AcceptedAtUtc.HasValue || quote.ChangesRequestedAtUtc.HasValue ||
+            !revision.IsApprovedByCustomer || revision.ChangesRequestedAtUtc.HasValue || quote.ApprovedDesignRevisionId != revision.Id)
+            throw new DomainException("CUSTOM_AGREEMENT_REQUIRED", "An exact accepted quote and its approved design must belong to the converted order.", StatusCodes.Status409Conflict);
+        var deposits = order.Obligations.Where(o => !o.IsEstimateOnly &&
+            (o.Type == ObligationType.FixedDeposit || o.Type == ObligationType.MadeToOrderDeposit)).ToList();
+        var required = Math.Min(quote.DepositRequiredVnd, line.NetLineTotalVnd);
+        if (deposits.Sum(o => o.AmountVnd) < required || deposits.Any(o => o.Status != ObligationStatus.Paid || o.PaidAmountVnd < o.AmountVnd))
+            throw new DomainException("DEPOSIT_NOT_VERIFIED", "The exact required deposit obligations must be fully verified before production.", StatusCodes.Status409Conflict);
+        if (deposits.Count > 0)
+        {
+            var ids = deposits.Select(o => o.Id).ToArray();
+            var allocations = await (from a in _db.PaymentAllocations
+                join p in _db.PaymentTransactions on a.PaymentTransactionId equals p.Id
+                where ids.Contains(a.PaymentObligationId) && p.OrderId == order.Id && p.Status == PaymentTransactionStatus.Verified
+                select a).ToListAsync(ct);
+            if (deposits.Any(o => allocations.Where(a => a.PaymentObligationId == o.Id).Sum(a => a.AllocatedAmountVnd) < o.AmountVnd))
+                throw new DomainException("DEPOSIT_NOT_VERIFIED", "Verified receipt allocations do not satisfy the deposit obligations.", StatusCodes.Status409Conflict);
+        }
+        return quote;
     }
 
     public async Task<CustomAmendmentDto> ProposeCustomAmendmentAsync(Guid customRequestId, string sellerId, ProposeCustomAmendmentRequest input, CancellationToken ct)
     {
-        var req = await _db.CustomDesignRequests.FirstOrDefaultAsync(r => r.Id == customRequestId, ct)
-            ?? throw new KeyNotFoundException("Custom design request not found.");
-
-        if (!req.ConvertedOrderId.HasValue)
-        {
-            throw new DomainException("NOT_CONVERTED_TO_ORDER", "Post-deposit amendments apply after the custom request has been converted to an order.");
-        }
-        var existingAmendments = await _db.CustomChangeProposals.Where(a => a.CustomRequestId == req.Id).ToListAsync(ct);
-        if (existingAmendments.Any(a => a.Status == AmendmentProposalStatus.PendingCustomerApproval))
-        {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        var req = await _db.CustomDesignRequests.Include(r => r.Quotes).Include(r => r.Revisions)
+            .SingleOrDefaultAsync(r => r.Id == customRequestId, ct) ?? throw new KeyNotFoundException("Custom design request not found.");
+        var order = await LoadAmendableOrderAsync(req, ct);
+        var quote = await EnsureProductionAgreementAndDepositAsync(req, order, ct);
+        var existing = await _db.CustomChangeProposals.Where(a => a.CustomRequestId == req.Id).ToListAsync(ct);
+        if (existing.Any(a => a.Status == AmendmentProposalStatus.PendingCustomerApproval))
             throw new DomainException("AMENDMENT_ALREADY_PENDING", "An amendment proposal is already pending customer approval.", StatusCodes.Status409Conflict);
+        ValidateAmendmentMoney(order, quote, existing, input.PriceDeltaVnd, input.DepositDeltaVnd);
+        DateOnly? target = input.NewTargetDeadline;
+        if (input.NewLeadTimeDays.HasValue)
+        {
+            // The original agreement clock is immutable and may never be reconstructed from a seller start click.
+            if (!req.CommitmentSatisfiedAtUtc.HasValue)
+                throw new DomainException("COMMITMENT_CLOCK_UNKNOWN", "Legacy commitment requires verified evidence before recalculating its deadline.", StatusCodes.Status409Conflict);
+            var calculated = DateOnly.FromDateTime(req.CommitmentSatisfiedAtUtc.Value.ToOffset(TimeSpan.FromHours(7)).DateTime).AddDays(input.NewLeadTimeDays.Value);
+            if (target.HasValue && target != calculated)
+                throw new DomainException("AMENDMENT_DEADLINE_CONFLICT", "Lead time and target deadline must describe the same agreed date.", StatusCodes.Status409Conflict);
+            target = calculated;
         }
-
         var proposal = new CustomChangeProposal
         {
             CustomRequestId = req.Id,
-            VersionNumber = existingAmendments.Count + 1,
+            VersionNumber = existing.Count + 1,
             Summary = input.Summary.Trim(),
             PriceDeltaVnd = input.PriceDeltaVnd,
             DepositDeltaVnd = input.DepositDeltaVnd,
             NewLeadTimeDays = input.NewLeadTimeDays,
-            NewTargetDeadline = input.NewTargetDeadline,
+            NewTargetDeadline = target,
             Status = AmendmentProposalStatus.PendingCustomerApproval,
             ProposedBySellerId = sellerId
         };
         _db.CustomChangeProposals.Add(proposal);
-        // Conservative default: pause affected work while awaiting customer confirmation
         req.PausedForAmendment = true;
         req.UpdatedAtUtc = DateTimeOffset.UtcNow;
         await CommerceNotifications.ToAccountAsync(_db, req.CustomerId, AppRoles.Customer, "N16", proposal.Id.ToString(),
             "CustomChangeProposal", proposal.Id.ToString(), $"/account/custom-requests/{req.Id}?amendment={proposal.Id}",
             "Đề xuất thay đổi thiết kế", "Custom design amendment proposed", CommerceNotifications.EmailMode.Optional, ct);
         await _db.SaveChangesAsync(ct);
-
+        await tx.CommitAsync(ct);
         return ToAmendmentDto(proposal);
     }
 
     public async Task<CustomAmendmentDto> RespondCustomAmendmentAsync(Guid customRequestId, Guid amendmentId, string customerId, RespondCustomAmendmentRequest input, CancellationToken ct)
     {
-        var req = await _db.CustomDesignRequests.FirstOrDefaultAsync(r => r.Id == customRequestId, ct)
-            ?? throw new KeyNotFoundException("Custom design request not found.");
-
-        if (req.CustomerId != customerId)
-            throw new UnauthorizedAccessException("Cannot respond to another customer's custom design amendment.");
-
-        var proposal = await _db.CustomChangeProposals.FirstOrDefaultAsync(a => a.Id == amendmentId && a.CustomRequestId == req.Id, ct)
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
+        var req = await _db.CustomDesignRequests.Include(r => r.Quotes).Include(r => r.Revisions)
+            .SingleOrDefaultAsync(r => r.Id == customRequestId, ct) ?? throw new KeyNotFoundException("Custom design request not found.");
+        if (req.CustomerId != customerId) throw new UnauthorizedAccessException("Cannot respond to another customer's custom design amendment.");
+        var order = await LoadAmendableOrderAsync(req, ct);
+        var quote = await EnsureProductionAgreementAndDepositAsync(req, order, ct);
+        var proposal = await _db.CustomChangeProposals.SingleOrDefaultAsync(a => a.Id == amendmentId && a.CustomRequestId == req.Id, ct)
             ?? throw new KeyNotFoundException("Amendment proposal not found.");
-
         if (proposal.Status != AmendmentProposalStatus.PendingCustomerApproval)
-            throw new DomainException("AMENDMENT_ALREADY_FINALIZED", "This amendment proposal has already been finalized.");
-
+            throw new DomainException("AMENDMENT_ALREADY_FINALIZED", "This amendment proposal has already been finalized.", StatusCodes.Status409Conflict);
+        var existing = await _db.CustomChangeProposals.Where(a => a.CustomRequestId == req.Id).ToListAsync(ct);
+        if (input.Accept)
+        {
+            ValidateAmendmentMoney(order, quote, existing, proposal.PriceDeltaVnd, proposal.DepositDeltaVnd);
+            // Preserve original agreed line and quote, but update the aggregate qualifying merchandise total.
+            order.SubtotalVnd = checked(order.SubtotalVnd + proposal.PriceDeltaVnd);
+            order.TotalAmountVnd = checked(order.TotalAmountVnd + proposal.PriceDeltaVnd);
+            order.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            if (proposal.PriceDeltaVnd > 0)
+            {
+                foreach (var (kind, amount, suffix) in new[] {
+                    (ObligationType.MadeToOrderDeposit, proposal.DepositDeltaVnd, "DEP"),
+                    (ObligationType.FixedBalance, proposal.PriceDeltaVnd - proposal.DepositDeltaVnd, "BAL") })
+                {
+                    if (amount <= 0) continue;
+                    var reference = $"DEC-AMD-{proposal.Id:N}-{suffix}";
+                    var qr = await _payment.CreateQrIntentAsync(reference, amount, ct);
+                    _db.PaymentObligations.Add(new PaymentObligation { OrderId = order.Id, Type = kind,
+                        AmountVnd = amount, PaymentReference = reference, QrCodePayload = qr.QrCodePayload,
+                        Status = ObligationStatus.Pending, ExpiresAtUtc = DateTimeOffset.UtcNow.AddDays(3) });
+                }
+            }
+            else if (proposal.PriceDeltaVnd < 0)
+            {
+                var reduction = -proposal.PriceDeltaVnd;
+                // Only this custom request's earlier accepted amendment balance charges are adjustable here.
+                foreach (var ob in order.Obligations.Where(o => o.Type == ObligationType.FixedBalance &&
+                    o.PaymentReference.StartsWith("DEC-AMD-", StringComparison.Ordinal) &&
+                    (o.Status == ObligationStatus.Pending || o.Status == ObligationStatus.PartiallyPaid)).OrderByDescending(o => o.CreatedAtUtc))
+                {
+                    if (reduction == 0) break;
+                    var cut = Math.Min(Math.Max(0, ob.AmountVnd - ob.PaidAmountVnd), reduction);
+                    ob.AmountVnd -= cut;
+                    reduction -= cut;
+                    if (cut > 0)
+                    {
+                        ob.Status = ob.AmountVnd == ob.PaidAmountVnd ? ObligationStatus.Cancelled : ob.Status;
+                        ob.QrCodePayload = ob.Status == ObligationStatus.Cancelled ? null :
+                            (await _payment.CreateQrIntentAsync(ob.PaymentReference, ob.AmountVnd - ob.PaidAmountVnd, ct)).QrCodePayload;
+                    }
+                }
+                var priorRefunds = await _db.RefundRecords.Where(r => r.OrderId == order.Id && r.Status != RefundStatus.Rejected)
+                    .SumAsync(r => (long?)r.AmountVnd, ct) ?? 0;
+                var refund = Math.Min(reduction, Math.Max(0, order.PaidAmountVnd - priorRefunds - order.TotalAmountVnd));
+                if (refund > 0)
+                    _db.RefundRecords.Add(new RefundRecord { OrderId = order.Id, IdempotencyKey = $"amendment-refund:{proposal.Id:N}",
+                        AmountVnd = refund, Status = RefundStatus.PendingApproval, ExecutionMode = "Manual" });
+            }
+            if (proposal.NewTargetDeadline.HasValue)
+            {
+                if (!req.CommitmentSatisfiedAtUtc.HasValue)
+                    throw new DomainException("COMMITMENT_CLOCK_UNKNOWN", "Legacy commitment requires verified evidence before changing its deadline.", StatusCodes.Status409Conflict);
+                req.CommittedDeadlineUtc = CustomCommitmentDeadline.EndOfVietnamDayUtc(proposal.NewTargetDeadline.Value);
+            }
+            // A changed agreement requires fresh proof, not dispatch using a previously approved photo.
+            if (req.Status is CustomRequestStatus.ProofSubmitted or CustomRequestStatus.ProofApproved)
+                req.Status = CustomRequestStatus.InProduction;
+            proposal.Status = AmendmentProposalStatus.Accepted;
+        }
+        else proposal.Status = AmendmentProposalStatus.Rejected;
         proposal.CustomerNotes = input.CustomerNotes?.Trim();
         proposal.RespondedAtUtc = DateTimeOffset.UtcNow;
         req.PausedForAmendment = false;
         req.UpdatedAtUtc = DateTimeOffset.UtcNow;
-
-        if (!input.Accept)
-        {
-            proposal.Status = AmendmentProposalStatus.Rejected;
-            await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N17", $"{proposal.Id}:rejected",
-                "CustomChangeProposal", proposal.Id.ToString(), $"/seller/custom-requests/{req.Id}?amendment={proposal.Id}",
-                "Khách hàng từ chối thay đổi", "Customer declined amendment", CommerceNotifications.EmailMode.None, ct);
-            await _db.SaveChangesAsync(ct);
-            return ToAmendmentDto(proposal);
-        }
-
-        proposal.Status = AmendmentProposalStatus.Accepted;
-
-        if (req.ConvertedOrderId.HasValue && proposal.PriceDeltaVnd != 0)
-        {
-            var order = await _db.Orders.Include(o => o.Obligations)
-                .FirstOrDefaultAsync(o => o.Id == req.ConvertedOrderId.Value, ct);
-            if (order is not null)
-            {
-                order.TotalAmountVnd = Math.Max(0, order.TotalAmountVnd + proposal.PriceDeltaVnd);
-                order.UpdatedAtUtc = DateTimeOffset.UtcNow;
-
-                if (proposal.PriceDeltaVnd > 0)
-                {
-                    _db.PaymentObligations.Add(new PaymentObligation
-                    {
-                        OrderId = order.Id,
-                        Type = ObligationType.FixedBalance,
-                        AmountVnd = proposal.PriceDeltaVnd,
-                        PaymentReference = $"DEC-AMD-{order.OrderNumber[^6..]}-V{proposal.VersionNumber}",
-                        Status = ObligationStatus.Pending,
-                        ExpiresAtUtc = DateTimeOffset.UtcNow.AddDays(3)
-                    });
-                }
-                else
-                {
-                    // Downward delta: reduce unpaid obligations first, then create pending RefundRecord for any overpayment (O-S04)
-                    var reduction = Math.Abs(proposal.PriceDeltaVnd);
-                    foreach (var ob in order.Obligations.Where(o => o.Status is ObligationStatus.Pending or ObligationStatus.PartiallyPaid).OrderByDescending(o => o.CreatedAtUtc))
-                    {
-                        if (reduction <= 0) break;
-                        var unpaid = Math.Max(0, ob.AmountVnd - ob.PaidAmountVnd);
-                        var cut = Math.Min(unpaid, reduction);
-                        ob.AmountVnd -= cut;
-                        reduction -= cut;
-                        if (ob.AmountVnd <= ob.PaidAmountVnd) ob.Status = ObligationStatus.Paid;
-                    }
-
-                    if (reduction > 0 && order.PaidAmountVnd > order.TotalAmountVnd)
-                    {
-                        var refundAmount = Math.Min(reduction, order.PaidAmountVnd - order.TotalAmountVnd);
-                        if (refundAmount > 0)
-                        {
-                            _db.RefundRecords.Add(new RefundRecord
-                            {
-                                OrderId = order.Id,
-                                IdempotencyKey = $"amendment-refund:{proposal.Id:N}",
-                                AmountVnd = refundAmount,
-                                Status = RefundStatus.PendingApproval,
-                                ExecutionMode = "ManualBankTransfer"
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N17", $"{proposal.Id}:accepted",
+        await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N17", $"{proposal.Id}:{(input.Accept ? "accepted" : "rejected")}",
             "CustomChangeProposal", proposal.Id.ToString(), $"/seller/custom-requests/{req.Id}?amendment={proposal.Id}",
-            "Khách hàng chấp nhận thay đổi", "Customer accepted amendment", CommerceNotifications.EmailMode.None, ct);
+            input.Accept ? "Khách hàng chấp nhận thay đổi" : "Khách hàng từ chối thay đổi",
+            input.Accept ? "Customer accepted amendment" : "Customer declined amendment", CommerceNotifications.EmailMode.None, ct);
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return ToAmendmentDto(proposal);
+    }
+
+    private async Task<Order> LoadAmendableOrderAsync(CustomDesignRequest req, CancellationToken ct)
+    {
+        if (!req.ConvertedOrderId.HasValue)
+            throw new DomainException("NOT_CONVERTED_TO_ORDER", "Post-deposit amendments apply after the custom request has been converted to an order.", StatusCodes.Status409Conflict);
+        await _checkout.AcquireOrderLockAsync(req.ConvertedOrderId.Value, ct);
+        var order = await _db.Orders.Include(o => o.Obligations).Include(o => o.Items).Include(o => o.Shipments)
+            .SingleAsync(o => o.Id == req.ConvertedOrderId.Value, ct);
+        if (req.Status is not (CustomRequestStatus.ConvertedToOrder or CustomRequestStatus.InProduction or CustomRequestStatus.ProofSubmitted or CustomRequestStatus.ProofApproved) ||
+            order.Status is not (OrderStatus.Confirmed or OrderStatus.InProgress or OrderStatus.PartiallyShipped) ||
+            !HasUnhandedCustomParcel(order))
+            throw new DomainException("INVALID_AMENDMENT_STATE", "The agreement cannot be amended before verified commitment or after cancellation or dispatch.", StatusCodes.Status409Conflict);
+        return order;
+    }
+
+    // A combined order has one canonical parcel; a split order's stocked wave can
+    // already be in transit while the custom/made-to-order wave still awaits production.
+    private static bool HasUnhandedCustomParcel(Order order)
+    {
+        var relevant = order.Shipments.Where(s => order.DeliveryMode != DeliveryMode.Split ||
+            !s.ShipmentGroupLabel.Contains("Stocked", StringComparison.OrdinalIgnoreCase)).ToList();
+        return relevant.Count == 1 && relevant[0].Status == ShipmentStatus.PendingDispatch &&
+            relevant[0].DispatchIntentState == DispatchIntentState.None;
+    }
+
+    private static void ValidateAmendmentMoney(Order order, CustomQuote quote, List<CustomChangeProposal> existing, long priceDelta, long depositDelta)
+    {
+        var agreedGoods = quote.ItemPriceVnd + existing.Where(a => a.Status == AmendmentProposalStatus.Accepted).Sum(a => a.PriceDeltaVnd);
+        if (agreedGoods + priceDelta < 0 || order.TotalAmountVnd + priceDelta < 0 || order.SubtotalVnd + priceDelta < 0)
+            throw new DomainException("INVALID_AMENDMENT_AMOUNT", "An amendment cannot reduce agreed merchandise or liability below zero.", StatusCodes.Status409Conflict);
+        if (depositDelta < 0 || depositDelta > Math.Max(0, priceDelta))
+            throw new DomainException("AMENDMENT_DEPOSIT_ALLOCATION_REQUIRED", "A deposit decrease or independent deposit change requires an explicit settlement allocation; it cannot silently change received funds.", StatusCodes.Status409Conflict);
+        if (priceDelta < 0 && (order.Shipments.Any(s => s.CodExpectedVnd > 0) ||
+            order.Obligations.Any(o => !o.IsEstimateOnly && o.Status is ObligationStatus.Pending or ObligationStatus.PartiallyPaid &&
+                !(o.Type == ObligationType.FixedBalance && o.PaymentReference.StartsWith("DEC-AMD-", StringComparison.Ordinal)))))
+            throw new DomainException("AMENDMENT_ALLOCATION_REQUIRED", "A reduction affecting other unpaid or COD obligations requires an explicit agreed allocation.", StatusCodes.Status409Conflict);
     }
 
     public async Task<IReadOnlyList<CustomAmendmentDto>> ListCustomAmendmentsAsync(Guid customRequestId, string userId, string role, CancellationToken ct)
@@ -481,7 +553,8 @@ public sealed class SupportChatService
             r.Messages.OrderBy(m => m.SentAtUtc).Select(m => new CustomDesignMessageDto(m.Id, m.SenderUserId, m.SenderRole, m.Body, m.AttachmentMediaId, m.SentAtUtc)).ToList(),
             r.Revisions.OrderBy(v => v.VersionNumber).Select(v => new CustomDesignRevisionDto(v.Id, v.VersionNumber, v.Summary, v.PreviewMediaId, v.IsApprovedByCustomer, v.ApprovedAtUtc)).ToList(),
             r.Quotes.OrderBy(q => q.VersionNumber).Select(q => new CustomQuoteDto(q.Id, q.VersionNumber, q.ItemPriceVnd, q.EstimatedShippingVnd, q.DepositRequiredVnd, q.EstimatedLeadTimeDays, q.ExpiresAtUtc, q.IsAcceptedByCustomer, q.AcceptedAtUtc)).ToList(),
-            r.Proofs.OrderBy(p => p.VersionNumber).Select(p => new FinishedProofDto(p.Id, p.VersionNumber, p.Notes, p.ProofMediaId, p.IsApprovedByCustomer, p.ApprovedAtUtc)).ToList());
+            r.Proofs.OrderBy(p => p.VersionNumber).Select(p => new FinishedProofDto(p.Id, p.VersionNumber, p.Notes, p.ProofMediaId, p.IsApprovedByCustomer, p.ApprovedAtUtc)).ToList(),
+            Quantity: r.Quantity, CommitmentSatisfiedAtUtc: r.CommitmentSatisfiedAtUtc, CommittedDeadlineUtc: r.CommittedDeadlineUtc);
     }
 
     private static SupportMessageDto ToMessageDto(SupportMessage m)

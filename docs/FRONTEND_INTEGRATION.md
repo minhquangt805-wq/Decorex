@@ -1,6 +1,6 @@
 # Frontend Integration Guide (Next.js + React + TypeScript)
 
-Target Milestone: **`v0.2.0-backend-complete`** · Backend Stack: **ASP.NET Core Web API (.NET 10) + PostgreSQL 16 + EF Core + ASP.NET Core Identity + SignalR** · Security: **0 NuGet CVEs**, JWT revocation, magic-byte media upload validation, rate limiting, and real + simulation provider adapters.
+Target: **core-only integration handover** · Backend Stack: **ASP.NET Core Web API (.NET 10) + PostgreSQL 16 + EF Core + ASP.NET Core Identity + SignalR** · Security: **no vulnerable NuGet packages reported by the current audit sources**, JWT revocation, magic-byte media upload validation, rate limiting, and real + simulation provider adapters.
 
 This guide provides everything a frontend developer needs to clone `Decorex`, run the backend locally without external credentials, generate TypeScript types from OpenAPI, authenticate, and test all implemented business workflows.
 
@@ -185,3 +185,11 @@ Use the exported `openapi/openapi.v1.json` (168 paths, 209 schemas), not a previ
 - For custom orders `totalAmountVnd` and `immediateOnlinePaymentVnd` exclude pending estimated shipping; display `confirmedShippingFeeVnd` and `unconfirmedShippingEstimateVnd` visibly as separate amounts. Never render a payable QR for a PendingEstimateShipping obligation.
 - Customer shipment fee projections deliberately return null for internal actual carrier fee and seller variance. Do not infer zeros from null.
 - Return/exchange refund approval is subject to same-order case, inspection/eligibility and original line credit; rejected exchange paid differences can only enter explicit refund review.
+
+## Current contract changes — custom agreement commitment clock
+
+- Custom request DTO adds nullable `commitmentSatisfiedAtUtc` and `committedDeadlineUtc` (UTC ISO 8601). `desiredDate` remains the customer's original requested date, never the confirmed promise. Display actual deadline in VN timezone; the persisted deadline is the exclusive next VN midnight after the promised date. Null means not verified/legacy unknown, not “today”.
+- The backend begins the clock from the exact approved design, accepted quote and verified deposit (or eligible confirmed zero-deposit agreement), not by clicking Start production. Accepted changes update the committed deadline, not the commitment-start timestamp. Never infer payment from a screenshot or a UI badge.
+- If checkout rejects a stale selection or unpublished product, refresh the cart; do not silently substitute products. If late payment, changed voucher terms or duplicate custom conversion requires review, show the server's Action Center state rather than “paid/confirmed”.
+- Use the current OpenAPI snapshot, migration 028, separate test accounts and LocalSimulation for frontend work. Provider-hosted smoke evidence and activation limits are recorded in [LIVE_PROVIDER_VERIFICATION.md](LIVE_PROVIDER_VERIFICATION.md); actual provider roles/credentials are not part of the clone. Do not display or ship real customer information or activate production from the UI reference.
+- See [CORE_ADVERSARIAL_GATE.md](CORE_ADVERSARIAL_GATE.md) for invariant-based acceptance, known boundaries and regression evidence.

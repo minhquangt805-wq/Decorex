@@ -51,11 +51,11 @@ public sealed class Wave3A_OS03ExactTimelyAndConflictTests : IAsyncLifetime
     }
 
     private async Task<(OrderDetailDto Order, PaymentObligationDto Obligation, DateTimeOffset DeadlineUtc)> CreateAndExpireOrderAsync(
-        HttpClient customer, Guid addressId, Guid variantId)
+        HttpClient customer, Guid addressId, Guid variantId, List<string>? voucherCodes = null)
     {
         var order = await (await customer.PostAsJsonAsync("/api/v1/orders",
             new PlaceOrderRequest(addressId, PreferCodForRemainingBalance: false,
-                BuyNowItem: new BuyNowItemInput(variantId, 1))))
+                BuyNowItem: new BuyNowItemInput(variantId, 1), VoucherCodes: voucherCodes)))
             .Content.ReadFromJsonAsync<OrderDetailDto>(JsonOpts);
         Assert.Equal(OrderStatus.PendingPayment, order!.Status);
         var ob = order.Obligations.First(o => o.Status == ObligationStatus.Pending);
@@ -135,6 +135,116 @@ public sealed class Wave3A_OS03ExactTimelyAndConflictTests : IAsyncLifetime
         var revivedOrder = await customer1.GetFromJsonAsync<OrderDetailDto>($"/api/v1/orders/{ordExact.Id}", JsonOpts);
         Assert.Equal(OrderStatus.Confirmed, revivedOrder!.Status);
         Assert.Equal(obExact.AmountVnd, revivedOrder.PaidAmountVnd);
+    }
+
+    [Fact]
+    public async Task OS03_OriginalVoucherTermsAndExactPerVoucherDiscountMustSurviveReacquisition()
+    {
+        var (seller, _) = await LoginAsync(DevelopmentDataSeeder.SellerEmail);
+        var (customer, _) = await LoginAsync(DevelopmentDataSeeder.Customer1Email);
+        var addresses = await customer.GetFromJsonAsync<List<CustomerAddressDto>>("/api/v1/addresses", JsonOpts);
+        var product = await _guest.GetFromJsonAsync<ProductDetailDto>("/api/v1/catalog/products/sunflower-crochet-bouquet", JsonOpts);
+        var variant = product!.Variants[0].Id;
+        var productCode = "EXACT-PRODUCT";
+        var accountCode = "EXACT-ACCOUNT";
+        foreach (var (code, group, discount) in new[] { (productCode, VoucherGroup.ProductPromotion, 20_000L), (accountCode, VoucherGroup.AccountBenefit, 10_000L) })
+            (await seller.PostAsJsonAsync("/api/v1/vouchers", new CreateVoucherRequest(code, code, code,
+                VoucherDiscountType.FixedVnd, discount, null, 0, 10, null,
+                DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(5), Group: group, PerCustomerLimit: 10))).EnsureSuccessStatusCode();
+
+        var codes = new List<string> { productCode, accountCode };
+        var (unchanged, originalOb, originalDeadline) = await CreateAndExpireOrderAsync(customer, addresses![0].Id, variant, codes);
+        var originalEvent = await SendSePayWebhookAsync(new SePayWebhookPayload(
+            $"ORIGINAL-TERMS-{Guid.NewGuid():N}", "in", originalOb.AmountVnd, originalOb.PaymentReference, "LocalSimulation", "000",
+            originalDeadline.AddSeconds(-60).ToString("O")));
+        originalEvent.EnsureSuccessStatusCode();
+        Assert.Equal("LatePaymentReacquiredAndConfirmed", (await originalEvent.Content.ReadFromJsonAsync<WebhookProcessingResult>(JsonOpts))!.Status);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var discounts = await db.VoucherRedemptions.Where(r => r.OrderId == unchanged.Id).OrderBy(r => r.DiscountAppliedVnd).Select(r => r.DiscountAppliedVnd).ToListAsync();
+            Assert.Equal(new long[] { 10_000, 20_000 }, discounts);
+            Assert.Equal(unchanged.VoucherDiscountVnd, discounts.Sum());
+        }
+
+        var (edited, editedOb, editedDeadline) = await CreateAndExpireOrderAsync(customer, addresses[0].Id, variant, codes);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var voucher = await db.Vouchers.SingleAsync(v => v.Code == productCode);
+            voucher.DiscountValue = 1_000; // Same code/id, materially changed benefit.
+            await db.SaveChangesAsync();
+        }
+        var editedEventId = $"EDITED-TERMS-{Guid.NewGuid():N}";
+        var editedEvent = await SendSePayWebhookAsync(new SePayWebhookPayload(
+            editedEventId, "in", editedOb.AmountVnd, editedOb.PaymentReference, "LocalSimulation", "000",
+            editedDeadline.AddSeconds(-60).ToString("O")));
+        editedEvent.EnsureSuccessStatusCode();
+        Assert.Equal("LatePaymentPreservedForActionCenter", (await editedEvent.Content.ReadFromJsonAsync<WebhookProcessingResult>(JsonOpts))!.Status);
+        using var verify = _factory.Services.CreateScope();
+        var ctx = verify.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(OrderStatus.Cancelled, (await ctx.Orders.SingleAsync(o => o.Id == edited.Id)).Status);
+        Assert.False(await ctx.VoucherRedemptions.AnyAsync(r => r.OrderId == edited.Id));
+        Assert.Equal(editedOb.AmountVnd, (await ctx.PaymentTransactions.SingleAsync(t => t.ProviderTransactionId == editedEventId)).AmountVnd);
+        Assert.False(await ctx.PaymentAllocations.AnyAsync(a => a.PaymentObligationId == editedOb.Id));
+    }
+
+    [Fact]
+    public async Task OS03_CustomAgreementReacquiresExactOriginalOrPreservesFundsAfterNewConversion()
+    {
+        var (seller, _) = await LoginAsync(DevelopmentDataSeeder.SellerEmail);
+        var (customer, _) = await LoginAsync(DevelopmentDataSeeder.Customer1Email);
+        var addresses = await customer.GetFromJsonAsync<List<CustomerAddressDto>>("/api/v1/addresses", JsonOpts);
+        var address = addresses![0].Id;
+        async Task<(Guid CustomId, OrderDetailDto Order, PaymentObligationDto Deposit, DateTimeOffset Deadline)> CreateExpire()
+        {
+            var request = await (await customer.PostAsJsonAsync("/api/v1/custom-requests",
+                new CreateCustomRequestDto("Custom timely transfer", "Synthetic request", 650_000, null))).Content.ReadFromJsonAsync<CustomRequestDetailDto>(JsonOpts);
+            var revision = await (await seller.PostAsJsonAsync($"/api/v1/custom-requests/{request!.Id}/revisions",
+                new ProposeDesignRevisionRequest("Synthetic approved design", null))).Content.ReadFromJsonAsync<CustomDesignRevisionDto>(JsonOpts);
+            (await customer.PostAsync($"/api/v1/custom-requests/{request.Id}/revisions/{revision!.Id}/approve", null)).EnsureSuccessStatusCode();
+            var quote = await (await seller.PostAsJsonAsync($"/api/v1/custom-requests/{request.Id}/quotes",
+                new CreateCustomQuoteRequest(650_000, 30_000, 300_000, 7, 5))).Content.ReadFromJsonAsync<CustomQuoteDto>(JsonOpts);
+            (await customer.PostAsync($"/api/v1/custom-requests/{request.Id}/quotes/{quote!.Id}/accept", null)).EnsureSuccessStatusCode();
+            var create = await customer.PostAsJsonAsync("/api/v1/orders", new PlaceOrderRequest(address, AcceptedCustomRequestId: request.Id));
+            create.EnsureSuccessStatusCode();
+            var order = (await create.Content.ReadFromJsonAsync<OrderDetailDto>(JsonOpts))!;
+            var deposit = order.Obligations.Single(o => o.Type == ObligationType.MadeToOrderDeposit);
+            var deadline = DateTimeOffset.UtcNow.AddMinutes(-5);
+            using var scope = _factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var dbOb = await db.PaymentObligations.SingleAsync(o => o.Id == deposit.Id);
+            dbOb.CreatedAtUtc = deadline.AddMinutes(-15);
+            dbOb.ExpiresAtUtc = deadline;
+            await db.SaveChangesAsync();
+            await scope.ServiceProvider.GetRequiredService<OperationalMaintenanceService>().ReleaseExpiredReservationsAsync(CancellationToken.None);
+            Assert.Null((await db.CustomDesignRequests.SingleAsync(r => r.Id == request.Id)).ConvertedOrderId);
+            return (request.Id, order, deposit, deadline);
+        }
+
+        var first = await CreateExpire();
+        var response = await SendSePayWebhookAsync(new SePayWebhookPayload($"CUSTOM-OLD-{Guid.NewGuid():N}", "in",
+            first.Deposit.AmountVnd, first.Deposit.PaymentReference, "LocalSimulation", "000", first.Deadline.AddSeconds(-60).ToString("O")));
+        response.EnsureSuccessStatusCode();
+        Assert.Equal("LatePaymentReacquiredAndConfirmed", (await response.Content.ReadFromJsonAsync<WebhookProcessingResult>(JsonOpts))!.Status);
+        var requestAfter = await customer.GetFromJsonAsync<CustomRequestDetailDto>($"/api/v1/custom-requests/{first.CustomId}", JsonOpts);
+        Assert.Equal(first.Order.Id, requestAfter!.ConvertedOrderId);
+        Assert.Equal(CustomRequestStatus.ConvertedToOrder, requestAfter.Status);
+
+        var second = await CreateExpire();
+        var secondConversion = await customer.PostAsJsonAsync("/api/v1/orders", new PlaceOrderRequest(address, AcceptedCustomRequestId: second.CustomId));
+        secondConversion.EnsureSuccessStatusCode();
+        var newOrder = (await secondConversion.Content.ReadFromJsonAsync<OrderDetailDto>(JsonOpts))!;
+        var oldEventId = $"CUSTOM-RECONVERTED-{Guid.NewGuid():N}";
+        var oldTransfer = await SendSePayWebhookAsync(new SePayWebhookPayload(oldEventId, "in", second.Deposit.AmountVnd,
+            second.Deposit.PaymentReference, "LocalSimulation", "000", second.Deadline.AddSeconds(-60).ToString("O")));
+        oldTransfer.EnsureSuccessStatusCode();
+        Assert.Equal("LatePaymentPreservedForActionCenter", (await oldTransfer.Content.ReadFromJsonAsync<WebhookProcessingResult>(JsonOpts))!.Status);
+        using var verify = _factory.Services.CreateScope();
+        var ctx = verify.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(newOrder.Id, (await ctx.CustomDesignRequests.SingleAsync(c => c.Id == second.CustomId)).ConvertedOrderId);
+        Assert.Equal(OrderStatus.Cancelled, (await ctx.Orders.SingleAsync(o => o.Id == second.Order.Id)).Status);
+        Assert.Equal(PaymentTransactionStatus.Unmatched, (await ctx.PaymentTransactions.SingleAsync(t => t.ProviderTransactionId == oldEventId)).Status);
     }
 
     [Fact]

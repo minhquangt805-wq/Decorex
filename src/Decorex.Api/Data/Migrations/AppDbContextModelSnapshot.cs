@@ -758,6 +758,12 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("CommitmentSatisfiedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("CommittedDeadlineUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid?>("ConvertedOrderId")
                         .HasColumnType("uuid");
 

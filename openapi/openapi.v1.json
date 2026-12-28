@@ -10694,6 +10694,16 @@
               "format": "uuid"
             },
             "nullable": true
+          },
+          "commitmentSatisfiedAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "committedDeadlineUtc": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -12454,7 +12464,7 @@
             "nullable": true
           }
         },
-        "additionalProperties": {}
+        "additionalProperties": { }
       },
       "ProductAvailabilityStatus": {
         "enum": [
