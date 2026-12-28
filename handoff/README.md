@@ -2,6 +2,8 @@
 
 This branch contains the approved Noël UI and reviewed backend. It is **not a hosted or real purchasing release**. The local catalog reproduced by this guide consists of 280 wholly artificial products, 2,944 artificial SKU variants, 256 published products, 24 drafts, eight categories and 11 occasion tags. It is deliberately not the merchant’s actual product names, prices, stock, supplier photos, product rights or contact data. Original concept art illustrates the demo. Availability, mixed variant stock, sorting/pagination, selected cart persistence and role separation are testable. No direct checkout, real payment or delivery is enabled. Do not connect real accounts or providers.
 
+**Manual Vietnamese UAT:** [Sổ tay kiểm thử từng vai Guest, Customer, Seller, Owner và đơn hàng mô phỏng](UAT-VI.md).
+
 ## Prerequisites
 - Git, .NET **10 SDK** (`dotnet --version` starts with 10), Python **3.10+**.
 - Docker Desktop/Engine with Compose v2 running. The dedicated PostgreSQL 16 container binds only to **127.0.0.1:55441**, and first startup downloads the official Postgres image if it is not already present.

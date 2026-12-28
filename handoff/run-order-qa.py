@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Disposable, isolated simulated order QA. Never connects to merchant DB or live services."""
-import json, os, secrets, socket, subprocess, sys, time, signal, pathlib
+import argparse, json, os, secrets, socket, subprocess, sys, time, signal, pathlib
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 from urllib.error import URLError, HTTPError
 root=pathlib.Path(__file__).resolve().parents[1]
-api,ui,pg=15199,13092,55440
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--manual",action="store_true",help="Keep isolated synthetic order fixture open for human role testing.")
+parser.add_argument("--pg-port",type=int,choices=(55440,55441),default=55440,help="Dedicated loopback test PostgreSQL only; use 55441 with handoff Compose.")
+args=parser.parse_args()
+api,ui,pg=15199,13092,args.pg_port
 class NoRedirect(HTTPRedirectHandler):
  def redirect_request(self,*a,**kw):return None
 opener=build_opener(ProxyHandler({}),NoRedirect())
@@ -30,17 +34,23 @@ def wait(port,path,proc):
   except (URLError,OSError,ValueError):time.sleep(.5)
  raise RuntimeError("Loopback readiness timed out")
 def start(args,env,log,cwd):
- proc=subprocess.Popen(args,env=env,stdout=log,stderr=subprocess.STDOUT,cwd=cwd,start_new_session=True);children.append(proc);return proc
+ flags={"creationflags":subprocess.CREATE_NEW_PROCESS_GROUP} if os.name=="nt" else {"start_new_session":True}
+ proc=subprocess.Popen(args,env=env,stdout=log,stderr=subprocess.STDOUT,cwd=cwd,**flags);children.append(proc);return proc
 def stop(proc):
  if proc.poll() is None:
-  try:os.killpg(proc.pid,signal.SIGTERM);proc.wait(timeout=8)
-  except (ProcessLookupError,subprocess.TimeoutExpired):
-   if proc.poll() is None:os.killpg(proc.pid,signal.SIGKILL)
+  try:
+   if os.name=="nt":proc.send_signal(signal.CTRL_BREAK_EVENT)
+   else:os.killpg(proc.pid,signal.SIGTERM)
+   proc.wait(timeout=8)
+  except (ProcessLookupError,subprocess.TimeoutExpired,OSError):
+   if proc.poll() is None:
+    if os.name=="nt":subprocess.run(["taskkill","/PID",str(proc.pid),"/T","/F"],capture_output=True)
+    else:os.killpg(proc.pid,signal.SIGKILL)
 for port in (api,ui):
  with socket.socket() as s:
   s.settimeout(1)
   if s.connect_ex(("127.0.0.1",port))==0:raise RuntimeError("QA port already used; will not stop another server.")
-if not os.environ.get("DECOREX_CHROMIUM_PATH"):raise RuntimeError("Specify local Chromium executable.")
+if not args.manual and not os.environ.get("DECOREX_CHROMIUM_PATH"):raise RuntimeError("Specify local Chromium executable.")
 try:
  subprocess.run(["dotnet","build","Decorex.slnx","-c","Release","--nologo","-m:1","-nr:false"],cwd=root,check=True)
  content=run/"content";content.mkdir();home=run/"home";home.mkdir()
@@ -76,8 +86,18 @@ try:
  up=start([sys.executable,str(root/"frontend/noel-preview/scripts/serve-preview.py")],dict(env,DECOREX_API_PORT=str(api),DECOREX_UI_PORT=str(ui),DECOREX_SYNTHETIC_ORDER_QA="1"),ui_log,root)
  marker=wait(ui,"/__decorex_local_config.json",up)
  if marker.get("syntheticOrderQa") is not True:raise RuntimeError("QA marker missing")
- subprocess.run(["node",str(root/"frontend/noel-preview/scripts/test-order-review.mjs")],cwd=root,env=dict(os.environ,DECOREX_UI_PORT=str(ui),DECOREX_QA_ORDER_ID=order["id"],DECOREX_QA_PENDING_ORDER_ID=pending["id"],DECOREX_QA_PENDING_ORDER_NUMBER=pending["orderNumber"],DECOREX_QA_TRANSACTION_ID=payment["id"]),check=True)
- print("Order/Review synthetic browser QA passed",flush=True)
+ if args.manual:
+  print(f"READY MANUAL, SIMULATION ONLY: http://127.0.0.1:{ui}/",flush=True)
+  print("Customer: customer1@decorex.local / DevPassword@123; Seller: seller@decorex.local / DevPassword@123",flush=True)
+  print(f"Delivered order: {order['orderNumber']}; pending order: {pending['orderNumber']}; unmatched receipt: {ref}",flush=True)
+  print("Keep this terminal open; Ctrl+C stops only QA processes. Never use real addresses, keys, or money.",flush=True)
+  while ap.poll() is None and up.poll() is None:time.sleep(.5)
+  raise RuntimeError("QA child exited; see logs.")
+ else:
+  subprocess.run(["node",str(root/"frontend/noel-preview/scripts/test-order-review.mjs")],cwd=root,env=dict(os.environ,DECOREX_UI_PORT=str(ui),DECOREX_QA_ORDER_ID=order["id"],DECOREX_QA_PENDING_ORDER_ID=pending["id"],DECOREX_QA_PENDING_ORDER_NUMBER=pending["orderNumber"],DECOREX_QA_TRANSACTION_ID=payment["id"]),check=True)
+  print("Order/Review synthetic browser QA passed",flush=True)
+except KeyboardInterrupt:
+ print("Manual order QA stopped; isolated database retained.",flush=True)
 finally:
  for p in reversed(children):stop(p)
  api_log.close();ui_log.close()
