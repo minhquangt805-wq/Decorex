@@ -138,10 +138,26 @@ public sealed class Wave3D_SignalRHandshakeRevokeRaceTests : IAsyncLifetime
             ["Providers:EmailMode"] = "Smtp",
             ["Providers:AiMode"] = "Disabled",
             ["Jwt:SigningKey"] = "prod-strong-random-signing-key-at-least-64-bytes-long-0123456789",
-            ["SignalR:DeploymentTopology"] = "SingleInstance"
+            ["SignalR:DeploymentTopology"] = "SingleInstance",
+            ["Providers:SePayWebhookSecret"] = "synthetic-only-strong-webhook-key",
+            ["LiveProviders:SePayBankAccountNumber"] = "0000000000",
+            ["LiveProviders:SePayBankCode"] = "Synthetic",
+            ["LiveProviders:GhnApiToken"] = "synthetic-only-ghn",
+            ["LiveProviders:GhnShopId"] = "12345",
+            ["LiveProviders:GhnBaseUrl"] = "https://online-gateway.ghn.vn",
+            ["LiveProviders:SmtpHost"] = "smtp.synthetic.invalid",
+            ["LiveProviders:SmtpUsername"] = "synthetic@example.invalid",
+            ["LiveProviders:SmtpPassword"] = "synthetic-only-password",
+            ["LiveProviders:SmtpFromAddress"] = "synthetic@example.invalid"
         }).Build();
 
         ProductionSafetyGuard.EnforceOrThrow(prodEnv, singleInstanceConfig);
+        singleInstanceConfig["Providers:ShippingMode"] = "GhN_typo";
+        Assert.Throws<InvalidOperationException>(() => ProductionSafetyGuard.EnforceOrThrow(prodEnv, singleInstanceConfig));
+        singleInstanceConfig["Providers:ShippingMode"] = "Ghn";
+        singleInstanceConfig["LiveProviders:GhnApiToken"] = "";
+        Assert.Throws<InvalidOperationException>(() => ProductionSafetyGuard.EnforceOrThrow(prodEnv, singleInstanceConfig));
+
     }
 
     private sealed class FakeProdEnv : IHostEnvironment

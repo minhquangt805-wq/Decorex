@@ -257,6 +257,14 @@ builder.Services.AddSingleton<SimulationFaultInjector>();
 builder.Services.AddSingleton<ExternalSimulatorStore>();
 builder.Services.AddHttpClient<GhnShippingAdapter>();
 builder.Services.AddHttpClient<OpenAiCompatibleFreeAiAdapter>();
+builder.Services.Configure<SePayPollingOptions>(builder.Configuration.GetSection(SePayPollingOptions.SectionName));
+builder.Services.AddHttpClient<SePayReadOnlyTransactionPoller>()
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddScoped<ISePayTransactionPoller>(sp => sp.GetRequiredService<SePayReadOnlyTransactionPoller>());
+builder.Services.Configure<CloudflareWorkersAiOptions>(builder.Configuration.GetSection(CloudflareWorkersAiOptions.SectionName));
+builder.Services.AddScoped<ICloudflareAiBudgetStore, PostgresCloudflareAiBudgetStore>();
+builder.Services.AddHttpClient<CloudflareWorkersAiFreeAdapter>()
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
 var paymentMode = builder.Configuration["Providers:PaymentMode"] ?? "LocalSimulation";
 if (string.Equals(paymentMode, "SePay", StringComparison.OrdinalIgnoreCase))
@@ -277,7 +285,9 @@ else
     builder.Services.AddSingleton<IEmailSender, LocalSimulationEmailAdapter>();
 
 var aiMode = builder.Configuration["Providers:AiMode"] ?? "LocalSimulation";
-if (string.Equals(aiMode, "OpenAiCompatibleFree", StringComparison.OrdinalIgnoreCase))
+if (string.Equals(aiMode, CloudflareWorkersAiFreeAdapter.Mode, StringComparison.OrdinalIgnoreCase))
+    builder.Services.AddScoped<IAiProvider>(sp => sp.GetRequiredService<CloudflareWorkersAiFreeAdapter>());
+else if (string.Equals(aiMode, "OpenAiCompatibleFree", StringComparison.OrdinalIgnoreCase))
     builder.Services.AddScoped<IAiProvider, OpenAiCompatibleFreeAiAdapter>();
 else if (string.Equals(aiMode, "Disabled", StringComparison.OrdinalIgnoreCase))
     builder.Services.AddScoped<IAiProvider, DisabledAiAdapter>();

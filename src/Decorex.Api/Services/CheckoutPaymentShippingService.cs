@@ -18,17 +18,19 @@ public sealed class CheckoutPaymentShippingService
     private readonly IPaymentProvider _paymentProvider;
     private readonly IShippingProvider _shippingProvider;
     private readonly IHubContext<CommerceHub> _hub;
+    private readonly IConfiguration _configuration;
 
     public CheckoutPaymentShippingService(
         AppDbContext db,
         IPaymentProvider paymentProvider,
         IShippingProvider shippingProvider,
-        IHubContext<CommerceHub> hub)
+        IHubContext<CommerceHub> hub, IConfiguration configuration)
     {
         _db = db;
         _paymentProvider = paymentProvider;
         _shippingProvider = shippingProvider;
         _hub = hub;
+        _configuration = configuration;
     }
 
     // --- Cart ---
@@ -621,6 +623,8 @@ public sealed class CheckoutPaymentShippingService
             throw new DomainException("INVALID_WEBHOOK_SIGNATURE", "Webhook API key / signature verification failed.", StatusCodes.Status401Unauthorized);
         }
 
+        if (string.Equals(payload.TransferType, "in", StringComparison.OrdinalIgnoreCase) && !_paymentProvider.VerifyRecipientAccount(payload.AccountNumber))
+            throw new DomainException("WEBHOOK_RECIPIENT_NOT_VERIFIED", "Incoming transfer does not match the configured receiving account.", StatusCodes.Status403Forbidden);
         return await ProcessVerifiedTransferAsync(payload, ct);
     }
 
@@ -687,22 +691,21 @@ public sealed class CheckoutPaymentShippingService
             await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
             await _db.SaveChangesAsync(ct);
 
-            // Match payment reference inside transfer content (active obligations first, then O-S03 late-expired obligations!)
-            var activeObligations = await _db.PaymentObligations
-                .Where(ob => !ob.IsEstimateOnly && ob.Type != ObligationType.CodBalance && (ob.Status == ObligationStatus.Pending || ob.Status == ObligationStatus.PartiallyPaid))
-                .ToListAsync(ct);
-
-            var matched = activeObligations.FirstOrDefault(ob =>
-                payload.Content.Contains(ob.PaymentReference, StringComparison.OrdinalIgnoreCase));
+            // A reference is an exact token, not a substring (DEC... can be embedded in ADJDEC...).
+            // Match active and expired obligations together so two distinct references never select an arbitrary row.
+            var candidates = (await _db.PaymentObligations
+                .Where(ob => !ob.IsEstimateOnly && ob.Type != ObligationType.CodBalance &&
+                    (ob.Status == ObligationStatus.Pending || ob.Status == ObligationStatus.PartiallyPaid || ob.Status == ObligationStatus.Expired))
+                .ToListAsync(ct))
+                .Where(ob => ContainsExactPaymentReference(payload.Content, ob.PaymentReference))
+                .Take(2).ToList();
+            var unique = candidates.Count == 1 ? candidates[0] : null;
+            var matched = unique is not null && unique.Status != ObligationStatus.Expired ? unique : null;
 
             if (matched is null)
             {
-                // O-S03 Late-Payment Expiry Race: check if transfer matches an EXPIRED obligation
-                var expiredObligations = await _db.PaymentObligations
-                    .Where(ob => !ob.IsEstimateOnly && ob.Type != ObligationType.CodBalance && ob.Status == ObligationStatus.Expired)
-                    .ToListAsync(ct);
-                var lateExpired = expiredObligations.FirstOrDefault(ob =>
-                    payload.Content.Contains(ob.PaymentReference, StringComparison.OrdinalIgnoreCase));
+                // An ambiguous transfer is never auto-revived, even if one of its references is expired.
+                var lateExpired = unique?.Status == ObligationStatus.Expired ? unique : null;
 
                 if (lateExpired is not null)
                 {
@@ -908,7 +911,9 @@ public sealed class CheckoutPaymentShippingService
                     RawPayloadJson = JsonSerializer.Serialize(payload)
                 });
                 await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N14", $"{_paymentProvider.ProviderName}:{payload.Id}",
-                    "PaymentTransaction", payload.Id, "/seller/payments/unmatched", "Giao dịch chưa khớp", "Unmatched payment received", CommerceNotifications.EmailMode.None, ct);
+                    "PaymentTransaction", payload.Id, "/seller/payments/unmatched",
+                    candidates.Count > 1 ? "Giao dịch có nhiều mã thanh toán, cần đối soát" : "Giao dịch chưa khớp",
+                    candidates.Count > 1 ? "Ambiguous payment references require reconciliation" : "Unmatched payment received", CommerceNotifications.EmailMode.None, ct);
                 await InventoryNotificationProjection.StageChangedVariantsAsync(_db, ct);
                 await _db.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
@@ -1028,6 +1033,22 @@ public sealed class CheckoutPaymentShippingService
         {
             return new WebhookProcessingResult(true, DuplicateIgnored: true, "DuplicateIgnored", null, 0);
         }
+    }
+
+    private static bool ContainsExactPaymentReference(string content, string reference)
+    {
+        if (string.IsNullOrWhiteSpace(content) || string.IsNullOrWhiteSpace(reference)) return false;
+        var start = 0;
+        while (start < content.Length)
+        {
+            var index = content.IndexOf(reference, start, StringComparison.OrdinalIgnoreCase);
+            if (index < 0) return false;
+            var end = index + reference.Length;
+            if ((index == 0 || !char.IsLetterOrDigit(content[index - 1])) &&
+                (end == content.Length || !char.IsLetterOrDigit(content[end]))) return true;
+            start = index + 1;
+        }
+        return false;
     }
 
     // --- Q04 Custom Shipping Adjustment (Requires Customer Approval) ---
@@ -1326,23 +1347,37 @@ public sealed class CheckoutPaymentShippingService
                 return ToShipmentDto(shipment);
             }
 
-            // GHN path: compute packed weight & destination, persist PendingExternal intent, then RELEASE lock before external HTTP!
-            var variantIds = order.Items.Where(i => i.VariantId.HasValue).Select(i => i.VariantId!.Value).Distinct().ToList();
-            var profileWeights = await _db.ProductVariants
-                .Include(v => v.PackingProfile)
-                .Where(v => variantIds.Contains(v.Id))
-                .ToDictionaryAsync(v => v.Id, v => v.PackingProfile?.WeightGrams ?? 400, ct);
-            var actualWeightGrams = order.Items.Sum(i =>
-                i.VariantId.HasValue
-                    ? profileWeights.GetValueOrDefault(i.VariantId.Value, 400) * i.Quantity
-                    : 500 * i.Quantity);
-
+            // GHN path: use only the lines assigned to this shipment, including the custom second wave.
+            var isStockedWave = shipment.ShipmentGroupLabel.Contains("Stocked", StringComparison.OrdinalIgnoreCase);
+            var parcelLines = order.Items.Where(i => order.DeliveryMode != DeliveryMode.Split ||
+                (isStockedWave ? !i.IsBackorder && !i.IsCustom : i.IsBackorder || i.IsCustom)).ToList();
+            if (parcelLines.Count == 0)
+                throw new DomainException("EMPTY_SHIPMENT", "The selected shipment has no assigned order items.");
+            var variantIds = parcelLines.Where(i => i.VariantId.HasValue).Select(i => i.VariantId!.Value).Distinct().ToList();
+            var profiles = await _db.ProductVariants.Include(v => v.PackingProfile)
+                .Where(v => variantIds.Contains(v.Id)).ToDictionaryAsync(v => v.Id, v => v.PackingProfile, ct);
+            var parcelItems = parcelLines.Select(i =>
+            {
+                var profile = i.VariantId.HasValue ? profiles.GetValueOrDefault(i.VariantId.Value) : null;
+                return new ShippingParcelItem(i.ProductNameSnapshot, i.SkuSnapshot, i.Quantity, i.UnitPriceVnd,
+                    profile?.WeightGrams ?? (i.IsCustom ? 500 : 400), profile?.LengthCm ?? 25,
+                    profile?.WidthCm ?? 20, profile?.HeightCm ?? 15);
+            }).ToList();
+            // The packing-profile dimensions are per unit. Stack heights conservatively;
+            // actual custom/oversized measurements remain a carrier staging gate.
+            var actualWeightGrams = checked(parcelItems.Sum(i => i.WeightGrams * i.Quantity));
+            var parcel = new ShippingParcelDetails(
+                shipment.OverrideRecipientName ?? order.RecipientName,
+                shipment.OverrideRecipientPhone ?? order.RecipientPhone,
+                shipment.OverrideStreetLine ?? order.StreetLineSnapshot,
+                parcelItems.Max(i => i.LengthCm), parcelItems.Max(i => i.WidthCm),
+                checked(parcelItems.Sum(i => i.HeightCm * i.Quantity)), parcelItems);
             var destProvince = shipment.OverrideProvinceCode ?? order.ProvinceCode;
             var destWard = shipment.OverrideWardCode ?? order.WardCode;
 
             ghnQuoteReq = new ShippingQuoteRequest(
                 settings.PickupProvinceCode!, settings.PickupWardCode!, destProvince, destWard,
-                Math.Max(200, actualWeightGrams), shipment.CodExpectedVnd);
+                Math.Max(200, actualWeightGrams), shipment.CodExpectedVnd, parcel);
 
             shipment.CarrierMode = CarrierMode.Ghn;
             shipment.DispatchIntentState = DispatchIntentState.PendingExternal;
@@ -1452,8 +1487,12 @@ public sealed class CheckoutPaymentShippingService
 
     internal async Task<bool> ProcessObservedCarrierStatusAsync(ObservedCarrierStatus observed, CancellationToken ct)
     {
-        if (!_shippingProvider.IsSimulated) throw new InvalidOperationException("Unverified carrier status source.");
-        var reference = await _db.Shipments.AsNoTracking().SingleOrDefaultAsync(s => s.CarrierMode == CarrierMode.Ghn && s.TrackingCode == observed.TrackingCode, ct);
+        // Only internal authenticated carrier polling or the explicit isolated simulator may call this method.
+        // Live observations must bind both provider identity and per-parcel reference, not merely a tracking number.
+        if (!_shippingProvider.IsSimulated && (observed.ProviderName != _shippingProvider.ProviderName ||
+            string.IsNullOrWhiteSpace(observed.ParcelReference))) return false;
+        var reference = await _db.Shipments.AsNoTracking().SingleOrDefaultAsync(s => s.CarrierMode == CarrierMode.Ghn && s.TrackingCode == observed.TrackingCode &&
+            (_shippingProvider.IsSimulated || s.ClientParcelReference == observed.ParcelReference), ct);
         if (reference is null) return false;
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
         await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
@@ -1462,16 +1501,27 @@ public sealed class CheckoutPaymentShippingService
         if (await _db.WebhookEvents.AnyAsync(w => w.ProviderName == provider && w.ExternalEventId == observed.Id, ct)) return false;
         var order = await LoadOrderFullAsync(reference.OrderId, ct);
         var shipment = order.Shipments.Single(s => s.Id == reference.Id);
+        if (!_shippingProvider.IsSimulated && (shipment.ClientParcelReference != observed.ParcelReference ||
+            shipment.TrackingCode != observed.TrackingCode || shipment.CarrierMode != CarrierMode.Ghn)) return false;
         var previous = shipment.Status;
-        bool valid = shipment.DispatchIntentState == DispatchIntentState.Confirmed && observed.OccurredAtUtc >= shipment.DispatchedAtUtc &&
+        var lastObservedUtc = await _db.ShipmentEvents.Where(e => e.ShipmentId == shipment.Id)
+            .MaxAsync(e => (DateTimeOffset?)e.OccurredAtUtc, ct);
+        var observationFloor = shipment.DispatchInitiatedAtUtc ?? shipment.DispatchedAtUtc;
+        bool valid = shipment.DispatchIntentState == DispatchIntentState.Confirmed &&
+            observed.OccurredAtUtc >= observationFloor &&
+            // In an ambiguous-create recovery the actual carrier event can precede our local
+            // dispatch confirmation. Only later carrier transitions establish a strict ordering.
+            (lastObservedUtc is null || previous == ShipmentStatus.Dispatched || observed.OccurredAtUtc >= lastObservedUtc) &&
             ((previous == ShipmentStatus.Dispatched && observed.Status is ShipmentStatus.InTransit or ShipmentStatus.Delivered or ShipmentStatus.DeliveryFailed or ShipmentStatus.Returned) ||
              (previous == ShipmentStatus.InTransit && observed.Status is ShipmentStatus.Delivered or ShipmentStatus.DeliveryFailed or ShipmentStatus.Returned) ||
-             (previous == ShipmentStatus.DeliveryFailed && observed.Status == ShipmentStatus.Returned));
+             (previous == ShipmentStatus.DeliveryFailed && observed.Status is ShipmentStatus.InTransit or ShipmentStatus.Delivered or ShipmentStatus.Returned));
+        // Live polling of an unchanged status must not grow event history (updated_date can vary for unrelated fields).
+        if (!_shippingProvider.IsSimulated && !valid) return false;
         _db.WebhookEvents.Add(new WebhookEvent { ProviderName = provider, ExternalEventId = observed.Id, PayloadJson = JsonSerializer.Serialize(observed) });
         if (valid)
         {
             shipment.Status = observed.Status;
-            _db.ShipmentEvents.Add(new ShipmentEvent { ShipmentId = shipment.Id, StatusCode = observed.Status.ToString(), Description = "Verified carrier observation (simulation)", OccurredAtUtc = observed.OccurredAtUtc });
+            _db.ShipmentEvents.Add(new ShipmentEvent { ShipmentId = shipment.Id, StatusCode = observed.Status.ToString(), Description = _shippingProvider.IsSimulated ? "Verified carrier observation (simulation)" : "Verified GHN status poll", OccurredAtUtc = observed.OccurredAtUtc });
             if (observed.Status == ShipmentStatus.Delivered)
             {
                 shipment.DeliveredAtUtc = observed.OccurredAtUtc;
@@ -1989,12 +2039,12 @@ public sealed class CheckoutPaymentShippingService
             throw new DomainException("USE_EXCHANGE_WORKFLOW", "Open an exchange through the line-specific exchange workflow.");
         if (req.Type == AfterSalesType.Return)
         {
-            if (order.Status is not (OrderStatus.Delivered or OrderStatus.Completed) && !order.Shipments.Any(s => s.Status == ShipmentStatus.Returned))
-                throw new DomainException("RETURN_NOT_ELIGIBLE", "A return requires delivered or physically returned goods.", StatusCodes.Status409Conflict);
             var item = req.OrderItemId.HasValue ? order.Items.SingleOrDefault(x => x.Id == req.OrderItemId.Value) : null;
             if (item is null || !req.AffectedQty.HasValue || req.AffectedQty <= 0 || req.AffectedQty > item.Quantity)
                 throw new DomainException("ITEM_QUANTITY_REQUIRED", "Specify the exact purchased line and return quantity.");
-            var alreadyClaimed = await _db.AfterSalesCases.Where(c => c.OrderId == order.Id && c.OrderItemId == item.Id && c.Status != AfterSalesStatus.Rejected).SumAsync(c => c.AffectedQty, ct);
+            EnsureReturnLineDelivered(order, item);
+            var alreadyClaimed = await _db.AfterSalesCases.Where(c => c.OrderId == order.Id && c.OrderItemId == item.Id &&
+                (c.Status != AfterSalesStatus.Rejected || c.StockRestored || c.ReplacementDispatchedAtUtc.HasValue)).SumAsync(c => c.AffectedQty, ct);
             if (alreadyClaimed + req.AffectedQty > item.Quantity)
                 throw new DomainException("EXCEEDS_REMAINING_ITEM_QTY", "Return quantity exceeds the remaining eligible line quantity.", StatusCodes.Status409Conflict);
         }
@@ -2033,22 +2083,65 @@ public sealed class CheckoutPaymentShippingService
         }
 
         if (c.Type == AfterSalesType.Exchange) throw new DomainException("USE_EXCHANGE_WORKFLOW", "Use exchange inspection and replacement workflow.", StatusCodes.Status409Conflict);
+        if (c.Type == AfterSalesType.DeadlineDelay) throw new DomainException("USE_DELAY_WORKFLOW", "Use the versioned deadline decision workflow.", StatusCodes.Status409Conflict);
+        var validTransition = c.Status switch
+        {
+            AfterSalesStatus.Open => req.NewStatus is AfterSalesStatus.UnderReview or AfterSalesStatus.InspectionPending or AfterSalesStatus.Approved or AfterSalesStatus.Rejected or AfterSalesStatus.Resolved,
+            AfterSalesStatus.UnderReview => req.NewStatus is AfterSalesStatus.InspectionPending or AfterSalesStatus.Approved or AfterSalesStatus.Rejected or AfterSalesStatus.Resolved,
+            AfterSalesStatus.InspectionPending => req.NewStatus is AfterSalesStatus.Approved or AfterSalesStatus.Rejected or AfterSalesStatus.Resolved,
+            AfterSalesStatus.Approved => req.NewStatus == AfterSalesStatus.Resolved,
+            _ => false
+        };
+        if (!validTransition)
+            throw new DomainException("INVALID_AFTER_SALES_TRANSITION", "After-sales decisions cannot be reversed or replayed through a generic status update.", StatusCodes.Status409Conflict);
+        if (req.NewStatus == AfterSalesStatus.Rejected &&
+            (c.StockRestored || c.ReplacementDispatchedAtUtc.HasValue ||
+             await _db.RefundRecords.AnyAsync(r => r.AfterSalesCaseId == c.Id && r.Status != RefundStatus.Rejected, ct)))
+            throw new DomainException("CASE_IRREVERSIBLE_EFFECT", "A case with stock or financial effects cannot be rejected.", StatusCodes.Status409Conflict);
+        if (req.NewStatus == AfterSalesStatus.Resolved &&
+            await _db.RefundRecords.AnyAsync(r => r.AfterSalesCaseId == c.Id && r.Status != RefundStatus.Executed &&
+                r.Status != RefundStatus.Reconciled && r.Status != RefundStatus.Rejected, ct))
+            throw new DomainException("CASE_REFUND_PENDING", "Resolve this case only after its refund obligations are settled.", StatusCodes.Status409Conflict);
         var order = await LoadOrderFullAsync(c.OrderId, ct);
         var now = DateTimeOffset.UtcNow;
 
         if (c.Type == AfterSalesType.Cancellation && req.NewStatus is AfterSalesStatus.Approved or AfterSalesStatus.Resolved)
         {
-            await StagePreDispatchCancellationAsync(order, sellerId, now, ct);
+            if (c.Status != AfterSalesStatus.Approved)
+            {
+                if (order.Status == OrderStatus.Cancelled)
+                    throw new DomainException("ORDER_ALREADY_CANCELLED", "Order is already cancelled; reconcile its existing case.", StatusCodes.Status409Conflict);
+                // Started production requires a policy-backed, customer-approved cost resolution. The generic case has no such evidence.
+                if (order.Items.Any(i => (i.IsCustom || i.IsBackorder) && i.PreparationStatus != ItemPreparationStatus.Pending) ||
+                    await _db.CustomDesignRequests.AnyAsync(r => r.ConvertedOrderId == order.Id && r.ProductionStartedAtUtc != null, ct))
+                    throw new DomainException("CANCELLATION_POLICY_PROPOSAL_REQUIRED", "Started production requires a policy-backed agreed resolution before cancellation.", StatusCodes.Status409Conflict);
+                await StagePreDispatchCancellationAsync(order, sellerId, now, ct);
+                var reserved = await _db.RefundRecords.Where(r => r.OrderId == order.Id && r.Status != RefundStatus.Rejected)
+                    .SumAsync(r => (long?)r.AmountVnd, ct) ?? 0;
+                var refundable = Math.Max(0, order.PaidAmountVnd - reserved);
+                if (refundable > 0)
+                {
+                    if (req.NewStatus == AfterSalesStatus.Resolved)
+                        throw new DomainException("CASE_REFUND_PENDING", "Approve cancellation first and settle the refund before resolution.", StatusCodes.Status409Conflict);
+                    _db.RefundRecords.Add(new RefundRecord { OrderId = order.Id, AfterSalesCaseId = c.Id,
+                        IdempotencyKey = $"cancellation-paid:{c.Id:N}", AmountVnd = refundable, Status = RefundStatus.PendingApproval,
+                        ExecutionMode = "Manual" });
+                    await CommerceNotifications.ToRoleAsync(_db, AppRoles.Seller, "N31", $"{c.Id}:cancellation-refund-review",
+                        "AfterSalesCase", c.Id.ToString(), $"/seller/after-sales/{c.Id}", "Cần đối soát hoàn tiền hủy đơn", "Cancelled order needs refund review", CommerceNotifications.EmailMode.None, ct);
+                }
+                var custom = await _db.CustomDesignRequests.Where(r => r.ConvertedOrderId == order.Id).ToListAsync(ct);
+                foreach (var request in custom) { request.Status = CustomRequestStatus.Cancelled; request.UpdatedAtUtc = now; }
+            }
         }
         else if (req.RestoreStockIfEligible && req.InspectionPassed && !c.StockRestored)
         {
             if (c.Type != AfterSalesType.Return || !c.OrderItemId.HasValue || c.AffectedQty <= 0 || req.NewStatus is not (AfterSalesStatus.Approved or AfterSalesStatus.Resolved))
                 throw new DomainException("RETURN_LINE_INSPECTION_REQUIRED", "Stock restoration requires inspected return of a specific purchased line.", StatusCodes.Status409Conflict);
-            if (!order.Shipments.Any(s => s.Status is ShipmentStatus.Delivered or ShipmentStatus.Returned))
-                throw new DomainException("RETURN_NOT_ELIGIBLE", "Returned goods must have been dispatched and then delivered or physically returned.", StatusCodes.Status409Conflict);
             var targetItem = order.Items.SingleOrDefault(i => i.Id == c.OrderItemId.Value && i.VariantId.HasValue && !i.IsCustom)
                 ?? throw new DomainException("RETURN_NOT_STOCK_ITEM", "This returned line does not represent restockable catalog stock.");
+            EnsureReturnLineDelivered(order, targetItem);
             if (c.AffectedQty > targetItem.Quantity) throw new DomainException("INVALID_QTY", "Return quantity exceeds line quantity.");
+            c.ReturnReceivedAtUtc ??= now;
             var variant = await _db.ProductVariants.SingleAsync(v => v.Id == targetItem.VariantId!.Value, ct);
             variant.OnHandQty += c.AffectedQty;
             _db.InventoryMovements.Add(new InventoryMovement { VariantId = variant.Id, MovementType = InventoryMovementType.Restock,
@@ -2059,7 +2152,7 @@ public sealed class CheckoutPaymentShippingService
         }
 
         c.Status = req.NewStatus;
-        c.InspectionPassed = req.InspectionPassed;
+        c.InspectionPassed |= req.InspectionPassed;
         c.ResolutionNotes = req.ResolutionNotes?.Trim();
         c.UpdatedAtUtc = now;
         await CommerceNotifications.ToAccountAsync(_db, order.CustomerId, AppRoles.Customer, "N29", $"{c.Id}:{c.Status}:{now:O}",
@@ -2068,6 +2161,15 @@ public sealed class CheckoutPaymentShippingService
         await _db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return ToCaseDto(c);
+    }
+
+    // Catalog lines are assigned to canonical combined / stocked / made-to-order waves at checkout.
+    private static void EnsureReturnLineDelivered(Order order, OrderItem item)
+    {
+        var relevant = order.Shipments.Where(s => order.DeliveryMode != DeliveryMode.Split ||
+            (s.ShipmentGroupLabel.Contains("Stocked", StringComparison.OrdinalIgnoreCase) ? !item.IsBackorder && !item.IsCustom : item.IsBackorder || item.IsCustom)).ToList();
+        if (relevant.Count != 1 || relevant[0].Status is not (ShipmentStatus.Delivered or ShipmentStatus.Returned))
+            throw new DomainException("RETURN_NOT_ELIGIBLE", "Only the purchased line in its delivered or physically returned parcel is eligible.", StatusCodes.Status409Conflict);
     }
 
     // Shared by seller-approved cancellation and customer rejection of a delay. Caller owns the transaction and order lock.
@@ -2416,9 +2518,9 @@ public sealed class CheckoutPaymentShippingService
             missing.Add("StorePickupLocality");
         if (s is null || s.IsStorePaused)
             missing.Add("StoreActive");
-        if (s is null || !s.PaymentProviderVerified || s.PaymentProviderMode is "Disabled" or "SandboxPendingCredentials")
+        if (s is null || !s.PaymentProviderVerified || !string.Equals(s.PaymentProviderMode, _paymentProvider.IsSimulated ? "LocalSimulation" : "SePay", StringComparison.OrdinalIgnoreCase) || (!_paymentProvider.IsSimulated && !_configuration.GetValue<bool>("LiveProviders:SePayIntegrationVerified")))
             missing.Add("VerifiedPaymentProvider");
-        if (s is null || !s.ShippingProviderVerified || s.ShippingProviderMode is "Disabled" or "SandboxPendingCredentials")
+        if (s is null || !s.ShippingProviderVerified || !string.Equals(s.ShippingProviderMode, _shippingProvider.IsSimulated ? "LocalSimulation" : "Ghn", StringComparison.OrdinalIgnoreCase) || (!_shippingProvider.IsSimulated && !_configuration.GetValue<bool>("LiveProviders:GhnIntegrationVerified")))
             missing.Add("VerifiedShippingProvider");
 
         if (missing.Count > 0)

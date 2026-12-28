@@ -67,7 +67,7 @@ public sealed record ProviderConnectionStatusDto(
     bool ShippingReady,
     bool EmailIsSimulated,
     string AiProvider,
-    bool AiIsSimulated);
+    bool AiIsSimulated, bool EmailReady = false, bool AiReady = false);
 
 // --- Order Item Preparation (B07), Payments History & Q06 Delay Proposal ---
 public sealed record UpdateItemPreparationRequest(ItemPreparationStatus Status);

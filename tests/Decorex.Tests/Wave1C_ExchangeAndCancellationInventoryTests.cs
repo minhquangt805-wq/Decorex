@@ -188,4 +188,68 @@ public sealed class Wave1C_ExchangeAndCancellationInventoryTests : IAsyncLifetim
         Assert.Equal(HttpStatusCode.Conflict, blockCancelResp.StatusCode);
         Assert.Contains("CANNOT_CANCEL_AFTER_DISPATCH", await blockCancelResp.Content.ReadAsStringAsync());
     }
+
+    [Fact]
+    public async Task Return_RestockedCaseCannotBeRejectedOrClaimedAgain()
+    {
+        var seller = await LoginAsAsync(DevelopmentDataSeeder.SellerEmail);
+        var customer = await LoginAsAsync(DevelopmentDataSeeder.Customer1Email);
+        var addrs = await customer.GetFromJsonAsync<List<CustomerAddressDto>>("/api/v1/addresses", JsonOpts);
+        var prod = await _guest.GetFromJsonAsync<ProductDetailDto>("/api/v1/catalog/products/sunflower-crochet-bouquet", JsonOpts);
+        var variant = prod!.Variants.First(v => v.Sku == "SUN-03");
+        var order = await (await customer.PostAsJsonAsync("/api/v1/orders", new PlaceOrderRequest(addrs![0].Id,
+            PreferCodForRemainingBalance: true, BuyNowItem: new BuyNowItemInput(variant.Id, 1)))).Content.ReadFromJsonAsync<OrderDetailDto>(JsonOpts);
+        (await seller.PostAsJsonAsync($"/api/v1/shipments/{order!.Shipments[0].Id}/dispatch", new DispatchShipmentRequest(CarrierMode.Ghn))).EnsureSuccessStatusCode();
+        (await seller.PostAsync($"/api/v1/shipments/{order.Shipments[0].Id}/delivered", null)).EnsureSuccessStatusCode();
+        var body = new OpenAfterSalesCaseRequest(order.Id, AfterSalesType.Return, "Specific returned product", order.Items[0].Id, 1);
+        var c = await (await customer.PostAsJsonAsync("/api/v1/after-sales/cases", body)).Content.ReadFromJsonAsync<AfterSalesCaseDto>(JsonOpts);
+        (await seller.PatchAsJsonAsync($"/api/v1/after-sales/cases/{c!.Id}/resolve",
+            new ResolveAfterSalesCaseRequest(AfterSalesStatus.Approved, true, true, "Received and inspected"))).EnsureSuccessStatusCode();
+        foreach (var target in new[] { AfterSalesStatus.Rejected, AfterSalesStatus.Open, AfterSalesStatus.Approved })
+        {
+            var invalid = await seller.PatchAsJsonAsync($"/api/v1/after-sales/cases/{c.Id}/resolve", new ResolveAfterSalesCaseRequest(target, false, false, "Reverse"));
+            Assert.Equal(HttpStatusCode.Conflict, invalid.StatusCode);
+        }
+        Assert.Equal(HttpStatusCode.Conflict, (await customer.PostAsJsonAsync("/api/v1/after-sales/cases", body)).StatusCode);
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Single(await db.InventoryMovements.Where(m => m.ReferenceType == "AfterSalesCase" && m.ReferenceId == c.Id.ToString()).ToListAsync());
+    }
+
+    [Fact]
+    public async Task PaidCancellation_ReservesRefundBeforeResolution_AndCannotBeRepeated()
+    {
+        var seller = await LoginAsAsync(DevelopmentDataSeeder.SellerEmail);
+        var customer = await LoginAsAsync(DevelopmentDataSeeder.Customer1Email);
+        var addrs = await customer.GetFromJsonAsync<List<CustomerAddressDto>>("/api/v1/addresses", JsonOpts);
+        var prod = await _guest.GetFromJsonAsync<ProductDetailDto>("/api/v1/catalog/products/sunflower-crochet-bouquet", JsonOpts);
+        var variant = prod!.Variants.First(v => v.Sku == "SUN-03");
+        var order = await (await customer.PostAsJsonAsync("/api/v1/orders", new PlaceOrderRequest(addrs![0].Id,
+            BuyNowItem: new BuyNowItemInput(variant.Id, 1)))).Content.ReadFromJsonAsync<OrderDetailDto>(JsonOpts);
+        var obligation = order!.Obligations.First(o => o.Status == ObligationStatus.Pending && !o.IsEstimateOnly && o.Type != ObligationType.CodBalance);
+        using (var wh = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/sepay"))
+        {
+            wh.Headers.Add("Authorization", "Apikey test-sepay-secret-123");
+            wh.Content = JsonContent.Create(new SePayWebhookPayload($"TX-CANCEL-{Guid.NewGuid():N}", "in", obligation.AmountVnd,
+                obligation.PaymentReference, "LocalSimulation", null));
+            (await _guest.SendAsync(wh)).EnsureSuccessStatusCode();
+        }
+        var body = new OpenAfterSalesCaseRequest(order.Id, AfterSalesType.Cancellation, "Cancel before production or dispatch");
+        var c = await (await customer.PostAsJsonAsync("/api/v1/after-sales/cases", body)).Content.ReadFromJsonAsync<AfterSalesCaseDto>(JsonOpts);
+        var close = new ResolveAfterSalesCaseRequest(AfterSalesStatus.Resolved, false, false, "Resolve");
+        Assert.Equal(HttpStatusCode.Conflict, (await seller.PatchAsJsonAsync($"/api/v1/after-sales/cases/{c!.Id}/resolve", close)).StatusCode);
+        (await seller.PatchAsJsonAsync($"/api/v1/after-sales/cases/{c.Id}/resolve",
+            new ResolveAfterSalesCaseRequest(AfterSalesStatus.Approved, false, false, "Approve refund review"))).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await seller.PatchAsJsonAsync($"/api/v1/after-sales/cases/{c.Id}/resolve", close)).StatusCode);
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var cancelled = await db.Orders.SingleAsync(o => o.Id == order.Id);
+        Assert.Equal(OrderStatus.Cancelled, cancelled.Status);
+        Assert.Equal(obligation.AmountVnd, cancelled.PaidAmountVnd);
+        Assert.Equal(0L, cancelled.RefundedAmountVnd);
+        var refund = await db.RefundRecords.SingleAsync(r => r.AfterSalesCaseId == c.Id);
+        Assert.Equal(RefundStatus.PendingApproval, refund.Status);
+        Assert.Equal(obligation.AmountVnd, refund.AmountVnd);
+        Assert.Equal($"cancellation-paid:{c.Id:N}", refund.IdempotencyKey);
+    }
 }

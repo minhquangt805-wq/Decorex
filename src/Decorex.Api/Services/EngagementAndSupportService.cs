@@ -472,6 +472,8 @@ public sealed class EngagementAndSupportService
     public async Task<AiSupportQueryResponse> AskAiSupportAsync(AiSupportQueryRequest req, string? userId, bool isCustomer, CancellationToken ct)
     {
         var isEn = string.Equals(req.Language, "en", StringComparison.OrdinalIgnoreCase);
+        if ((req.OrderId.HasValue ? 1 : 0) + (req.ProductId.HasValue ? 1 : 0) + (!string.IsNullOrWhiteSpace(req.FaqKey) ? 1 : 0) > 1)
+            throw new DomainException("AI_CONTEXT_AMBIGUOUS", "Choose exactly one order, product, or FAQ context.");
         // Authenticated order facts are answered locally, never transmitted to the external language model.
         if (req.OrderId.HasValue)
         {
@@ -484,24 +486,64 @@ public sealed class EngagementAndSupportService
                 : $"Trạng thái đơn đã xác minh: {order.Status}. Đã ghi nhận: {order.PaidAmountVnd:N0} VND. Còn phải trả: {Math.Max(0, order.TotalAmountVnd-order.PaidAmountVnd):N0} VND. Đã thực hiện hoàn tiền: {order.RefundedAmountVnd:N0} VND. Không thay đổi đơn hàng.";
             return new AiSupportQueryResponse(true, "LocalVerifiedOrderFacts", false, true, answer, new[] { $"/account/orders/{req.OrderId}" });
         }
+        if (req.ProductId.HasValue)
+        {
+            var product = await _db.Products.AsNoTracking().Include(p => p.Variants).SingleOrDefaultAsync(p => p.Id == req.ProductId && p.IsPublished && !p.IsDiscontinued, ct)
+                ?? throw new KeyNotFoundException("Published product not found.");
+            var variants = product.Variants.Where(v => v.IsActive).ToArray();
+            var name = isEn && !string.IsNullOrWhiteSpace(product.NameEn) ? product.NameEn : product.NameVi;
+            var prices = variants.Select(v => v.PriceVnd).ToArray();
+            var price = prices.Length == 0 ? (isEn ? "Contact store for a quote" : "Liên hệ Tiệm để báo giá") : prices.Min() == prices.Max() ? $"{prices.Min():N0} VND" : $"{prices.Min():N0}–{prices.Max():N0} VND";
+            var available = product.Kind == ProductKind.CustomTemplate ? (isEn ? "Custom design" : "Thiết kế riêng") :
+                variants.Any(v => v.AvailableQty > 0) ? (isEn ? "In stock" : "Có sẵn") :
+                variants.Any(v => v.AllowBackorder && v.BackorderCapacityLimit > v.BackorderUsedQty) ? (isEn ? "Made to order" : "Nhận đặt làm") : (isEn ? "Currently unavailable" : "Hiện chưa có hàng");
+            return new AiSupportQueryResponse(true, "LocalVerifiedCatalogFacts", false, true,
+                isEn ? $"{name}. Published price: {price}. Availability: {available}. Checkout rechecks availability and final price."
+                     : $"{name}. Giá công khai: {price}. Tình trạng: {available}. Khi đặt hàng hệ thống sẽ kiểm tra lại giá và tình trạng.",
+                new[] { $"/product/{product.Slug}" });
+        }
         var faq = await _db.CmsBlocks.AsNoTracking().Where(b => b.IsPublished && b.Key.StartsWith("faq"))
-            .OrderBy(b => b.Key).Take(5).ToListAsync(ct);
+            .OrderBy(b => b.Key).Take(40).ToListAsync(ct);
+        static string MatchText(string? text) => System.Text.RegularExpressions.Regex.Replace(TextNormalizer.NormalizeSearch(text), @"[^a-z0-9 ]", " ").Trim();
+        var questionKey = MatchText(req.Question);
+        var directFaq = !string.IsNullOrWhiteSpace(req.FaqKey)
+            ? faq.FirstOrDefault(f => string.Equals(f.Key, req.FaqKey.Trim(), StringComparison.OrdinalIgnoreCase))
+            : faq.FirstOrDefault(f => questionKey.Length >= 4 && (questionKey == MatchText(f.TitleVi) || questionKey == MatchText(f.TitleEn)));
+        if (!string.IsNullOrWhiteSpace(req.FaqKey) && directFaq is null) throw new KeyNotFoundException("Published FAQ not found.");
+        if (directFaq is not null)
+        {
+            var response = isEn && !string.IsNullOrWhiteSpace(directFaq.BodyEn) ? directFaq.BodyEn : directFaq.BodyVi;
+            return new AiSupportQueryResponse(true, "LocalPublishedFaq", false, true, response, new[] { $"CMS:{directFaq.Key}" });
+        }
         var policies = await ListPoliciesAsync(false, ct);
         var fallback = faq.Count == 0
             ? (isEn ? "Please view our published policies or contact the Seller. No order or payment has been modified." : "Vui lòng xem chính sách công khai hoặc liên hệ Tiệm. Không có đơn hàng hay giao dịch nào bị thay đổi.")
-            : string.Join("\n", faq.Select(f => $"{(isEn && !string.IsNullOrWhiteSpace(f.TitleEn) ? f.TitleEn : f.TitleVi)}: {(isEn && !string.IsNullOrWhiteSpace(f.BodyEn) ? f.BodyEn : f.BodyVi)}"));
-        AiSupportQueryResponse Fallback(string provider) => new(false, provider, false, true, fallback, faq.Select(f => $"CMS:{f.Key}").Append("/policies").ToArray());
+            : string.Join("\n", faq.Take(5).Select(f => $"{(isEn && !string.IsNullOrWhiteSpace(f.TitleEn) ? f.TitleEn : f.TitleVi)}: {(isEn && !string.IsNullOrWhiteSpace(f.BodyEn) ? f.BodyEn : f.BodyVi)}"));
+        AiSupportQueryResponse Fallback(string provider) => new(false, provider, false, true, fallback, faq.Take(5).Select(f => $"CMS:{f.Key}").Append("/policies").ToArray());
         var settings = await _db.StoreSettings.AsNoTracking().FirstOrDefaultAsync(ct);
         if (settings is null || !settings.FreeAiAssistantEnabled || _ai.ProviderName == "Disabled" || settings.AiProviderMode is "Disabled" or "SandboxPendingCredentials")
             return Fallback("Disabled");
+        if (_ai.ProviderName == CloudflareWorkersAiFreeAdapter.Mode && !string.Equals(settings.AiProviderMode, CloudflareWorkersAiFreeAdapter.Mode, StringComparison.OrdinalIgnoreCase))
+            return Fallback("ProviderNotActivated");
         if (!_ai.IsSimulated && !req.ConsentToExternalAi)
             return Fallback("ExternalAiConsentRequired");
-        var catalogContext = await _db.Products.AsNoTracking().Where(p => p.IsPublished)
+        if (!_ai.IsSimulated && System.Text.RegularExpressions.Regex.IsMatch(req.Question, @"(?i)([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|(?:\+?84|0)[0-9 .-]{8,}|ORD-[0-9A-Z-]+|\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b)"))
+            return Fallback("PrivateQuestionUseLocalSupport");
+        var catalogContext = await _db.Products.AsNoTracking().Where(p => p.IsPublished && !p.IsDiscontinued)
             .OrderByDescending(p => p.CreatedAtUtc).Take(5)
             .Select(p => isEn && p.NameEn != "" ? p.NameEn : p.NameVi).ToListAsync(ct);
         catalogContext.AddRange(faq.Select(f => $"FAQ {f.Key}: {(isEn && f.BodyEn != "" ? f.BodyEn : f.BodyVi)}"));
         catalogContext.AddRange(policies.Take(5).Select(p => $"Policy {p.Slug}: {(isEn && p.ContentEn != "" ? p.ContentEn : p.ContentVi)}"));
-        var context = catalogContext.Select(s => s.Length > 1600 ? s[..1600] : s).ToArray();
+        var terms = questionKey.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(t => t.Length >= 3).Distinct().ToArray();
+        var ranked = catalogContext.OrderByDescending(s => terms.Count(t => MatchText(s).Split(' ').Contains(t))).Take(5);
+        var context = new List<string>();
+        int remainingChars = 1400;
+        foreach (var fact in ranked)
+        {
+            if (remainingChars <= 0) break;
+            var snippet = fact[..Math.Min(fact.Length, Math.Min(remainingChars, 400))];
+            context.Add(snippet); remainingChars -= snippet.Length;
+        }
         try
         {
             var ans = await _ai.AnswerCustomerQuestionAsync(req.Question, req.Language, context, ct);

@@ -271,9 +271,13 @@ public sealed class PreFrontendAcceptanceTests : IAsyncLifetime
     {
         // 1. GHN API v2 contract verification with mocked HttpMessageHandler
         var capturedRequests = new List<HttpRequestMessage>();
+        var capturedBodies = new List<string>();
+        var observationTimestamp = DateTimeOffset.UtcNow.AddMinutes(-1).ToString("O");
+        string? feeOverride = null;
         var mockGhnHandler = new StubHttpMessageHandler(req =>
         {
             capturedRequests.Add(req);
+            capturedBodies.Add(req.Content?.ReadAsStringAsync().GetAwaiter().GetResult() ?? "");
             if (req.RequestUri!.AbsolutePath.EndsWith("/shipping-order/fee"))
             {
                 return new HttpResponseMessage(HttpStatusCode.OK)
@@ -287,6 +291,46 @@ public sealed class PreFrontendAcceptanceTests : IAsyncLifetime
                 {
                     Content = new StringContent("""{"code":200,"data":{"order_code":"GHN-LIVE-MOCK-01","total_fee":36000}}""", Encoding.UTF8, "application/json")
                 };
+            }
+            if (req.RequestUri.AbsolutePath.EndsWith("/shipping-order/detail-by-client-code"))
+            {
+                Assert.Equal(HttpMethod.Get, req.Method);
+                if (req.RequestUri.Query.Contains("ABSENT"))
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                    { Content = new StringContent("""{"code":400,"message":"Đơn hàng không tồn tại","data":null}""", Encoding.UTF8, "application/json") };
+                if (req.RequestUri.Query.Contains("DENIED"))
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                    { Content = new StringContent("""{"code":400,"message":"CLIENT_NOT_OWNER_OF_SHOP","data":null}""", Encoding.UTF8, "application/json") };
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent("""{"code":200,"data":{"order_code":"GHN-LIVE-MOCK-01","client_order_code":"ORD-TEST-01"}}""", Encoding.UTF8, "application/json") };
+            }
+            if (req.RequestUri.AbsolutePath.EndsWith("/shipping-order/detail"))
+            {
+                Assert.Equal(HttpMethod.Get, req.Method);
+                var requestedTracking = Uri.UnescapeDataString(req.RequestUri.Query.Split('=')[1]);
+                var status = requestedTracking switch
+                {
+                    "TRANSIT" => "transporting", "DELIVERED" => "delivered", "FAILED" => "delivery_fail",
+                    "RETURNED" => "returned", "UNKNOWN" => "lost", _ => "ready_to_pick"
+                };
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(new
+                    {
+                        code = 200,
+                        data = new { order_code = requestedTracking, client_order_code = "ORD-TEST-01",
+                            shop_id = requestedTracking == "WRONG-SHOP" ? 999 : 123456, status,
+                            updated_date = requestedTracking == "BAD-TIME" ? "unspecified-date" : observationTimestamp,
+                            is_cod_collected = true, is_cod_transferred = true }
+                    }), Encoding.UTF8, "application/json")
+                };
+            }
+            if (req.RequestUri.AbsolutePath.EndsWith("/shipping-order/soc"))
+            {
+                Assert.Equal(HttpMethod.Get, req.Method);
+                Assert.Contains("order_code=GHN-LIVE-MOCK-01", req.RequestUri.Query);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent(feeOverride ?? """{"code":200,"data":{"order_code":"GHN-LIVE-MOCK-01","detail":{"total":36000}}}""", Encoding.UTF8, "application/json") };
             }
             return new HttpResponseMessage(HttpStatusCode.InternalServerError);
         });
@@ -309,9 +353,118 @@ public sealed class PreFrontendAcceptanceTests : IAsyncLifetime
         Assert.Equal("mock-ghn-token", capturedRequests[0].Headers.GetValues("Token").Single());
         Assert.Equal("123456", capturedRequests[0].Headers.GetValues("ShopId").Single());
 
-        var dispatch = await ghnAdapter.CreateShipmentAsync("ORD-TEST-01", new ShippingQuoteRequest("VN-HN", "VN-HN-001", "VN-HCM", "VN-HCM-001", 600, 150_000), CancellationToken.None);
+        var parcel = new ShippingParcelDetails("Synthetic recipient", "0900000000", "12 Synthetic street",
+            28, 21, 16, new[] { new ShippingParcelItem("Synthetic crochet", "MOCK-SKU", 2, 75_000, 300, 28, 21, 8) });
+        var dispatchRequest = new ShippingQuoteRequest("VN-HN", "VN-HN-001", "VN-HCM", "VN-HCM-001", 600, 150_000, parcel);
+        var dispatch = await ghnAdapter.CreateShipmentAsync("ORD-TEST-01", dispatchRequest, CancellationToken.None);
         Assert.Equal("GHN-LIVE-MOCK-01", dispatch.TrackingCode);
         Assert.Equal(36_000, dispatch.ActualCarrierFeeVnd);
+        using var sent = JsonDocument.Parse(capturedBodies[1]);
+        var body = sent.RootElement;
+        Assert.Equal(1, body.GetProperty("payment_type_id").GetInt32()); // Seller bears carrier costs, no double collection
+        Assert.Equal("Synthetic recipient", body.GetProperty("to_name").GetString());
+        Assert.Equal("0900000000", body.GetProperty("to_phone").GetString());
+        Assert.Contains("12 Synthetic street", body.GetProperty("to_address").GetString()!);
+        Assert.True(body.GetProperty("is_new_to_address").GetBoolean());
+        Assert.False(string.IsNullOrWhiteSpace(body.GetProperty("to_ward_name").GetString()));
+        Assert.False(string.IsNullOrWhiteSpace(body.GetProperty("to_province_name").GetString()));
+        Assert.Equal("ORD-TEST-01", body.GetProperty("client_order_code").GetString());
+        Assert.Equal(150_000, body.GetProperty("cod_amount").GetInt64());
+        Assert.Equal(600, body.GetProperty("weight").GetInt32());
+        Assert.Equal(28, body.GetProperty("length").GetInt32());
+        Assert.Equal(21, body.GetProperty("width").GetInt32());
+        Assert.Equal(16, body.GetProperty("height").GetInt32());
+        Assert.Equal(2, body.GetProperty("items")[0].GetProperty("quantity").GetInt32());
+        Assert.Equal("MOCK-SKU", body.GetProperty("items")[0].GetProperty("code").GetString());
+        // Weight-only light quote retains explicitly bounded estimate dimensions.
+        using (var estimateJson = JsonDocument.Parse(capturedBodies[0]))
+        {
+            var estimate = estimateJson.RootElement;
+            Assert.Equal(2, estimate.GetProperty("service_type_id").GetInt32());
+            Assert.Equal(600, estimate.GetProperty("weight").GetInt32());
+            Assert.Equal(25, estimate.GetProperty("length").GetInt32());
+            Assert.Equal(20, estimate.GetProperty("width").GetInt32());
+            Assert.Equal(15, estimate.GetProperty("height").GetInt32());
+            Assert.False(estimate.TryGetProperty("items", out _));
+        }
+        // With parcel data the fee must describe precisely the same geometry and COD as creation.
+        await ghnAdapter.GetQuoteAsync(dispatchRequest, CancellationToken.None);
+        using (var parcelJson = JsonDocument.Parse(capturedBodies[^1]))
+        {
+            var feeBody = parcelJson.RootElement;
+            Assert.Equal(2, feeBody.GetProperty("service_type_id").GetInt32());
+            Assert.Equal(body.GetProperty("length").GetInt32(), feeBody.GetProperty("length").GetInt32());
+            Assert.Equal(body.GetProperty("width").GetInt32(), feeBody.GetProperty("width").GetInt32());
+            Assert.Equal(body.GetProperty("height").GetInt32(), feeBody.GetProperty("height").GetInt32());
+            Assert.Equal(body.GetProperty("cod_amount").GetInt64(), feeBody.GetProperty("cod_value").GetInt64());
+            Assert.Equal(body.GetProperty("items").GetRawText(), feeBody.GetProperty("items").GetRawText());
+        }
+        var heavyParcel = parcel with { LengthCm = 80, WidthCm = 60, HeightCm = 40,
+            Items = new[] { new ShippingParcelItem("Heavy synthetic", "HEAVY", 2, 100_000, 10_000, 40, 30, 20) } };
+        var heavyRequest = dispatchRequest with { Parcel = heavyParcel, TotalWeightGrams = 20_000 };
+        await ghnAdapter.GetQuoteAsync(heavyRequest, CancellationToken.None);
+        using (var heavyJson = JsonDocument.Parse(capturedBodies[^1]))
+        {
+            Assert.Equal(5, heavyJson.RootElement.GetProperty("service_type_id").GetInt32());
+            Assert.Equal(20_000, heavyJson.RootElement.GetProperty("weight").GetInt32());
+            Assert.Equal(80, heavyJson.RootElement.GetProperty("length").GetInt32());
+            Assert.Equal(10_000, heavyJson.RootElement.GetProperty("items")[0].GetProperty("weight").GetInt32());
+        }
+        var beforeInvalidQuotes = capturedRequests.Count;
+        await Assert.ThrowsAsync<ExternalProviderException>(() => ghnAdapter.GetQuoteAsync(heavyRequest with { Parcel = null }, CancellationToken.None));
+        await Assert.ThrowsAsync<ExternalProviderException>(() => ghnAdapter.GetQuoteAsync(heavyRequest with { TotalWeightGrams = 50_001 }, CancellationToken.None));
+        await Assert.ThrowsAsync<ExternalProviderException>(() => ghnAdapter.GetQuoteAsync(dispatchRequest with { Parcel = parcel with { HeightCm = 201 } }, CancellationToken.None));
+        await Assert.ThrowsAsync<ExternalProviderException>(() => ghnAdapter.GetQuoteAsync(dispatchRequest with { CodAmountVnd = 50_000_001 }, CancellationToken.None));
+        Assert.Equal(beforeInvalidQuotes, capturedRequests.Count); // Never call carrier for invalid/unknown parcel.
+        var observed = await ghnAdapter.LookupShipmentByReferenceAsync("ORD-TEST-01", CancellationToken.None);
+        Assert.NotNull(observed);
+        Assert.Equal(36_000, observed.ActualCarrierFeeVnd);
+        // Captured staging shape: every component present but total omitted.
+        var feeComponents = new Dictionary<string, long> { ["main_service"] = 38500, ["insurance"] = 0,
+            ["cod_fee"] = 0, ["station_do"] = 0, ["station_pu"] = 0, ["return"] = 0, ["r2s"] = 0,
+            ["return_again"] = 0, ["coupon"] = 0, ["document_return"] = 0, ["double_check"] = 0,
+            ["double_check_deliver"] = 0, ["pick_remote_areas_fee"] = 0, ["deliver_remote_areas_fee"] = 0,
+            ["pick_remote_areas_fee_return"] = 0, ["deliver_remote_areas_fee_return"] = 0,
+            ["cod_failed_fee"] = 0, ["change_to_address_fee"] = 0, ["change_return_address_fee"] = 0 };
+        string FeeEnvelope() => JsonSerializer.Serialize(new { code = 200, data = new { order_code = "GHN-LIVE-MOCK-01", detail = feeComponents } });
+        feeOverride = FeeEnvelope();
+        Assert.Equal(38500, (await ghnAdapter.LookupShipmentByReferenceAsync("ORD-TEST-01", CancellationToken.None))!.ActualCarrierFeeVnd);
+        feeComponents["insurance"] = 500;
+        feeOverride = FeeEnvelope();
+        Assert.Equal(39000, (await ghnAdapter.LookupShipmentByReferenceAsync("ORD-TEST-01", CancellationToken.None))!.ActualCarrierFeeVnd);
+        feeComponents["coupon"] = 500;
+        feeOverride = FeeEnvelope();
+        await Assert.ThrowsAsync<ExternalProviderException>(() => ghnAdapter.LookupShipmentByReferenceAsync("ORD-TEST-01", CancellationToken.None));
+        feeComponents["coupon"] = 0;
+        feeComponents.Remove("insurance");
+        feeOverride = FeeEnvelope();
+        await Assert.ThrowsAsync<ExternalProviderException>(() => ghnAdapter.LookupShipmentByReferenceAsync("ORD-TEST-01", CancellationToken.None));
+        feeComponents["insurance"] = 0;
+        feeComponents["undocumented_fee"] = 50;
+        feeOverride = FeeEnvelope();
+        await Assert.ThrowsAsync<ExternalProviderException>(() => ghnAdapter.LookupShipmentByReferenceAsync("ORD-TEST-01", CancellationToken.None));
+        feeOverride = null;
+
+        Assert.Null(await ghnAdapter.LookupShipmentByReferenceAsync("ABSENT", CancellationToken.None));
+        await Assert.ThrowsAsync<ExternalProviderException>(() => ghnAdapter.LookupShipmentByReferenceAsync("DENIED", CancellationToken.None));
+        await Assert.ThrowsAsync<ExternalProviderException>(() => ghnAdapter.CreateShipmentAsync("MISSING-RECIPIENT", dispatchRequest with { Parcel = null }, CancellationToken.None));
+        var statusExpected = new[] { ("TRANSIT", ShipmentStatus.InTransit), ("DELIVERED", ShipmentStatus.Delivered),
+            ("FAILED", ShipmentStatus.DeliveryFailed), ("RETURNED", ShipmentStatus.Returned), ("PICKING", ShipmentStatus.Dispatched) };
+        foreach (var (tracking, expected) in statusExpected)
+        {
+            var observation = await ghnAdapter.ObserveShipmentStatusAsync(tracking, "ORD-TEST-01", CancellationToken.None);
+            Assert.NotNull(observation);
+            Assert.Equal(expected, observation.Status);
+            Assert.Equal("GHN", observation.ProviderName);
+            Assert.Equal("ORD-TEST-01", observation.ParcelReference);
+            Assert.Equal(DateTimeOffset.Parse(observationTimestamp), observation.OccurredAtUtc);
+            Assert.Equal(observation.Id, (await ghnAdapter.ObserveShipmentStatusAsync(tracking, "ORD-TEST-01", CancellationToken.None))!.Id);
+        }
+        Assert.Null(await ghnAdapter.ObserveShipmentStatusAsync("UNKNOWN", "ORD-TEST-01", CancellationToken.None));
+        Assert.Null(await ghnAdapter.ObserveShipmentStatusAsync("BAD-TIME", "ORD-TEST-01", CancellationToken.None));
+        await Assert.ThrowsAsync<ExternalProviderException>(() => ghnAdapter.ObserveShipmentStatusAsync("WRONG-SHOP", "ORD-TEST-01", CancellationToken.None));
+        await Assert.ThrowsAsync<ExternalProviderException>(() => ghnAdapter.ObserveShipmentStatusAsync("TRANSIT", "OTHER-PARCEL", CancellationToken.None));
+
 
         // 2. Unconfigured SePayPaymentAdapter fails closed with ExternalProviderException
         var unconfiguredSepay = new SePayPaymentAdapter(

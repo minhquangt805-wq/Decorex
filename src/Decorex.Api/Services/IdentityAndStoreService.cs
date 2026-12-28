@@ -34,6 +34,7 @@ public sealed class IdentityAndStoreService
     private readonly IDataProtector _inviteDeliveryProtector;
     private readonly ActiveHubConnectionRegistry _hubRegistry;
     private readonly byte[] _otpHmacKey;
+    private readonly IConfiguration _configuration;
 
     public IdentityAndStoreService(
         AppDbContext db,
@@ -47,6 +48,7 @@ public sealed class IdentityAndStoreService
         IConfiguration config)
     {
         _db = db;
+        _configuration = config;
         _userManager = userManager;
         _signInManager = signInManager;
         _jwt = jwt;
@@ -692,22 +694,44 @@ public sealed class IdentityAndStoreService
         }
 
         // Safe local-only mode validation (never stores plaintext secrets or activates unverified live credentials)
-        var allowedModes = new[] { "LocalSimulation", "Disabled", "SandboxPendingCredentials" };
+        var allowedModes = new[] { "LocalSimulation", "Disabled", "SandboxPendingCredentials", CloudflareWorkersAiFreeAdapter.Mode, "SePay", "Ghn", "Smtp" };
         if (!allowedModes.Contains(req.TargetMode, StringComparer.OrdinalIgnoreCase))
-            throw new DomainException("UNSUPPORTED_PROVIDER_MODE", "Target mode must be LocalSimulation, Disabled, or SandboxPendingCredentials (live credentials require deployment secret store).");
+            throw new DomainException("UNSUPPORTED_PROVIDER_MODE", "Target mode must be local/disabled/pending or an explicitly verified supported provider for this integration.");
+        if (string.Equals(req.TargetMode, CloudflareWorkersAiFreeAdapter.Mode, StringComparison.OrdinalIgnoreCase))
+        {
+            var configured = _configuration.GetSection(CloudflareWorkersAiOptions.SectionName).Get<CloudflareWorkersAiOptions>();
+            if (!string.Equals(req.ProviderType.Trim(), "ai", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(_configuration["Providers:AiMode"], CloudflareWorkersAiFreeAdapter.Mode, StringComparison.OrdinalIgnoreCase) ||
+                configured?.IsReady != true || !_configuration.GetValue<bool>("CloudflareAi:LiveSmokeVerified"))
+                throw new DomainException("CLOUDFLARE_NOT_CONFIGURED", "Set up and verify a free-plan Cloudflare account in the deployment secret store first.", StatusCodes.Status409Conflict);
+            if (!seller.MfaEnabled) throw new DomainException("MFA_REQUIRED", "AI provider activation requires enrolled MFA.", StatusCodes.Status403Forbidden);
+        }
 
         var canonicalMode = allowedModes.Single(m => string.Equals(m, req.TargetMode, StringComparison.OrdinalIgnoreCase));
+        var integration = req.ProviderType.Trim().ToLowerInvariant();
+        var realMode = canonicalMode is "SePay" or "Ghn" or "Smtp";
+        if (realMode)
+        {
+            if (!seller.MfaEnabled) throw new DomainException("MFA_REQUIRED", "Real provider activation requires enrolled MFA.", StatusCodes.Status403Forbidden);
+            var providerSetting = canonicalMode switch { "SePay" => "PaymentMode", "Ghn" => "ShippingMode", _ => "EmailMode" };
+            var expectedProvider = canonicalMode switch { "SePay" => "payment", "Ghn" => "shipping", _ => "email" };
+            var verifiedSetting = $"LiveProviders:{canonicalMode}IntegrationVerified";
+            if (integration != expectedProvider || !string.Equals(_configuration[$"Providers:{providerSetting}"], canonicalMode, StringComparison.OrdinalIgnoreCase) ||
+                !_configuration.GetValue<bool>(verifiedSetting) || string.IsNullOrWhiteSpace(req.ConfigurationReference) ||
+                (canonicalMode == "SePay" && _configuration.GetSection(SePayPollingOptions.SectionName).Get<SePayPollingOptions>()?.IsReady != true))
+                throw new DomainException("LIVE_PROVIDER_NOT_VERIFIED", "Real provider activation requires deployment credentials, explicitly recorded verified staging evidence and a configuration reference.", StatusCodes.Status409Conflict);
+        }
         var settings = await _db.StoreSettings.FirstAsync(ct);
         var provider = req.ProviderType.Trim();
         switch (provider.ToLowerInvariant())
         {
             case "payment":
                 settings.PaymentProviderMode = canonicalMode;
-                settings.PaymentProviderVerified = false;
+                settings.PaymentProviderVerified = canonicalMode == "SePay" && realMode;
                 break;
             case "shipping":
                 settings.ShippingProviderMode = canonicalMode;
-                settings.ShippingProviderVerified = false;
+                settings.ShippingProviderVerified = canonicalMode == "Ghn" && realMode;
                 break;
             case "email":
                 settings.EmailProviderMode = canonicalMode;

@@ -139,20 +139,26 @@ public sealed record OrderDetailDto(
 
 // --- Payments, SePay Webhook & Q04 Shipping Adjustment ---
 public sealed record SePayWebhookPayload(
-    [Required] string Id,
+    [property: System.Text.Json.Serialization.JsonConverter(typeof(SePayTransactionIdConverter))] [Required, MaxLength(120)] string Id,
     [Required] string TransferType,
     [Range(1, 500_000_000)] long TransferAmount,
     [Required] string Content,
     string? Gateway,
     string? AccountNumber,
-    string? TransactionDate = null);
+    string? TransactionDate = null,
+    string? Code = null,
+    string? ReferenceCode = null);
 
 public sealed record WebhookProcessingResult(
     bool Accepted,
     bool DuplicateIgnored,
     string Status,
     Guid? MatchedOrderId,
-    long AllocatedAmountVnd);
+    long AllocatedAmountVnd)
+{
+    // SePay additionally requires a success acknowledgement after durable processing.
+    public bool Success => Accepted;
+}
 
 public sealed record ProposeCustomShippingAdjustmentRequest(
     [Range(1_000, 10_000_000)] long NewShippingFeeVnd,
@@ -326,7 +332,9 @@ public sealed record AiSupportQueryRequest(
     [Required, MaxLength(600)] string Question,
     string Language = "vi",
     Guid? OrderId = null,
-    bool ConsentToExternalAi = false);
+    bool ConsentToExternalAi = false,
+    Guid? ProductId = null,
+    [MaxLength(120)] string? FaqKey = null);
 
 public sealed record AiSupportQueryResponse(
     bool Enabled,

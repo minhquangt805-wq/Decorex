@@ -429,6 +429,47 @@ namespace Decorex.Api.Data.Migrations
                     b.ToTable("Categories");
                 });
 
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.CloudflareAiBudgetReservation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("ActualNeurons")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("BudgetDayUtc")
+                        .HasColumnType("date");
+
+                    b.Property<DateTimeOffset>("ReservedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("ReservedNeurons")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("SettledAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BudgetDayUtc");
+
+                    b.ToTable("CloudflareAiBudgetReservations");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.CloudflareAiDailyBudget", b =>
+                {
+                    b.Property<DateOnly>("DayUtc")
+                        .HasColumnType("date");
+
+                    b.Property<int>("ChargedNeurons")
+                        .HasColumnType("integer");
+
+                    b.HasKey("DayUtc");
+
+                    b.ToTable("CloudflareAiDailyBudgets");
+                });
+
             modelBuilder.Entity("Decorex.Api.Domain.Entities.CmsBlock", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3543,6 +3584,15 @@ namespace Decorex.Api.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Variant");
+                });
+
+            modelBuilder.Entity("Decorex.Api.Domain.Entities.CloudflareAiBudgetReservation", b =>
+                {
+                    b.HasOne("Decorex.Api.Domain.Entities.CloudflareAiDailyBudget", null)
+                        .WithMany()
+                        .HasForeignKey("BudgetDayUtc")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Decorex.Api.Domain.Entities.CmsBlockVersion", b =>

@@ -523,7 +523,7 @@ public sealed class Cluster6ExchangeReviewService
 
         // Cumulative qty cap across ALL non-rejected cases on this OrderItemId (Exchange + Return)
         var alreadyClaimedQty = await _db.AfterSalesCases
-            .Where(x => x.OrderId == order.Id && x.OrderItemId == item.Id && x.Status != AfterSalesStatus.Rejected)
+            .Where(x => x.OrderId == order.Id && x.OrderItemId == item.Id && (x.Status != AfterSalesStatus.Rejected || x.StockRestored || x.ReplacementDispatchedAtUtc.HasValue))
             .SumAsync(x => x.AffectedQty, ct);
         if (alreadyClaimedQty + req.AffectedQty > item.Quantity)
         {

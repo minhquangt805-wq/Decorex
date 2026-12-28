@@ -49,15 +49,18 @@ public sealed class OperationalMaintenanceService
     private readonly UserManager<ApplicationUser> _users;
     private readonly CheckoutPaymentShippingService _checkout;
     private readonly IPaymentProvider _payments;
+    private readonly ISePayTransactionPoller _sePayPoller;
     private readonly IShippingProvider _shipping;
     private readonly ExternalSimulatorStore _externalSimulation;
+    private readonly IConfiguration _configuration;
+    private static int _carrierPollOffset;
 
     public OperationalMaintenanceService(
         AppDbContext db,
         IEmailSender email,
         LoyaltyLeaderboardService loyalty,
         IWebHostEnvironment env,
-        ILogger<OperationalMaintenanceService> logger, IDataProtectionProvider dataProtection, UserManager<ApplicationUser> users, CheckoutPaymentShippingService checkout, IPaymentProvider payments, IShippingProvider shipping, ExternalSimulatorStore externalSimulation)
+        ILogger<OperationalMaintenanceService> logger, IDataProtectionProvider dataProtection, UserManager<ApplicationUser> users, CheckoutPaymentShippingService checkout, IPaymentProvider payments, IShippingProvider shipping, ExternalSimulatorStore externalSimulation, IConfiguration configuration, ISePayTransactionPoller sePayPoller)
     {
         _db = db;
         _email = email;
@@ -70,14 +73,16 @@ public sealed class OperationalMaintenanceService
         _users = users;
         _checkout = checkout;
         _payments = payments;
+        _sePayPoller = sePayPoller;
         _shipping = shipping;
         _externalSimulation = externalSimulation;
+        _configuration = configuration;
     }
 
     public async Task<int> ReconcileObservedPaymentsAsync(CancellationToken ct)
     {
-        // Only the explicit isolated simulator feed is trusted here. Live polling must use authenticated provider credentials/API.
-        if (!_payments.IsSimulated) return 0;
+        // Never merge simulator receipts with the real provider. Live polling uses the scoped authenticated adapter.
+        if (!_payments.IsSimulated) return await ReconcileSePayOAuthDayAsync(ct);
         var candidates = _externalSimulation.VerifiedPaymentEvents.Values.OrderBy(e => e.Id).ToList();
         var ids = candidates.Select(e => e.Id).ToArray();
         var seen = (await _db.WebhookEvents.AsNoTracking().Where(w => w.ProviderName == _payments.ProviderName && ids.Contains(w.ExternalEventId))
@@ -93,6 +98,80 @@ public sealed class OperationalMaintenanceService
         return processed;
     }
 
+    private async Task<int> ReconcileSePayOAuthDayAsync(CancellationToken ct)
+    {
+        if (!_sePayPoller.Enabled) return 0;
+        var settings = await _db.StoreSettings.AsNoTracking().FirstOrDefaultAsync(ct);
+        if (_payments.ProviderName != "SePay" || settings is null || !settings.PaymentProviderVerified || settings.PaymentProviderMode != "SePay")
+            throw new ExternalProviderException("SePay", "Live payment adapter and store activation must be verified before polling.");
+        var todayVietnam = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(7));
+        var start = _sePayPoller.StartDateVietnam;
+        if (start > todayVietnam) throw new ExternalProviderException("SePay", "Polling start date is in the future.");
+        var key = _sePayPoller.CursorKey;
+        var owner = Guid.NewGuid().ToString("N");
+        var now = DateTimeOffset.UtcNow;
+        // A single persisted lease per receiving account across processes. No database lock is held during HTTP calls.
+        var acquired = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "ScheduledJobStates" ("JobKey", "LeaseOwner", "LeaseExpiresAtUtc", "RunCount")
+            VALUES ({key}, {owner}, {now.AddMinutes(5)}, 0)
+            ON CONFLICT ("JobKey") DO UPDATE SET "LeaseOwner" = {owner}, "LeaseExpiresAtUtc" = {now.AddMinutes(5)}
+            WHERE "ScheduledJobStates"."LeaseExpiresAtUtc" IS NULL OR "ScheduledJobStates"."LeaseExpiresAtUtc" <= {now}
+            """, ct);
+        if (acquired != 1) return 0;
+        try
+        {
+            var state = await _db.ScheduledJobStates.AsNoTracking().SingleAsync(x => x.JobKey == key, ct);
+            DateOnly? lastCompleted = null;
+            if (state.LastProcessedPeriodKey is not null)
+            {
+                if (!DateOnly.TryParseExact(state.LastProcessedPeriodKey, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None, out var parsed) || parsed >= todayVietnam)
+                    throw new ExternalProviderException("SePay", "Stored reconciliation checkpoint is invalid; review before polling.");
+                lastCompleted = parsed;
+            }
+            var next = lastCompleted.HasValue ? lastCompleted.Value.AddDays(1) : start;
+            if (next < start) next = start;
+            // One complete date window per run (bounded to 5 pages). Catch up closed dates first.
+            // Once caught up, re-scan yesterday every fifth run because providers may post delayed transactions.
+            var day = next < todayVietnam ? next :
+                (state.RunCount > 0 && state.RunCount % 5 == 0 && todayVietnam.AddDays(-1) >= start ? todayVietnam.AddDays(-1) : todayVietnam);
+            var transfers = await _sePayPoller.ReadDayAsync(day, ct);
+            int processed = 0;
+            foreach (var payload in transfers)
+            {
+                // Defense in depth at the trust boundary, even for DI-supplied adapter implementations.
+                var effective = _payments.NormalizeEffectiveTransferTimeUtc(payload.TransactionDate);
+                if (!_payments.VerifyRecipientAccount(payload.AccountNumber) || payload.TransferType != "in" ||
+                    payload.TransferAmount <= 0 || payload.TransferAmount > 500_000_000 ||
+                    !long.TryParse(payload.Id, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var numericId) || numericId <= 0 ||
+                    numericId.ToString(System.Globalization.CultureInfo.InvariantCulture) != payload.Id ||
+                    !effective.HasValue || DateOnly.FromDateTime(effective.Value.UtcDateTime.AddHours(7)) != day || effective.Value > DateTimeOffset.UtcNow.AddMinutes(2))
+                    throw new ExternalProviderException("SePay", "A polled transaction failed recipient, amount, identity or timestamp verification.");
+                // Canonical numeric webhook ID + provider name is the existing durable deduplication identity.
+                var result = await _checkout.ProcessVerifiedTransferAsync(payload, ct);
+                if (!result.Accepted) throw new ExternalProviderException("SePay", "A polled transfer was not durably accepted.");
+                if (!result.DuplicateIgnored) processed++;
+                _db.ChangeTracker.Clear();
+            }
+            var checkpoint = day < todayVietnam && (!lastCompleted.HasValue || day > lastCompleted.Value)
+                ? day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : state.LastProcessedPeriodKey;
+            // Advance only after the entire date window was verified and all transactions committed; stale lease cannot advance cursor.
+            var saved = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "ScheduledJobStates" SET "LastProcessedPeriodKey" = {checkpoint}, "LastSucceededAtUtc" = {DateTimeOffset.UtcNow}, "RunCount" = "RunCount" + 1
+                WHERE "JobKey" = {key} AND "LeaseOwner" = {owner}
+                """, ct);
+            if (saved != 1) throw new ExternalProviderException("SePay", "Polling lease lost before checkpoint; next run will reconcile again idempotently.");
+            return processed;
+        }
+        finally
+        {
+            // A dead process leaves the lease to expire. Failures never advance the cursor or discard verified receipts.
+            await _db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "ScheduledJobStates" SET "LeaseOwner" = NULL, "LeaseExpiresAtUtc" = NULL WHERE "JobKey" = {key} AND "LeaseOwner" = {owner}
+                """, CancellationToken.None);
+        }
+    }
+
     public async Task<int> ReconcileObservedShipmentsAsync(CancellationToken ct)
     {
         var stale = DateTimeOffset.UtcNow.AddMinutes(-5);
@@ -102,8 +181,16 @@ public sealed class OperationalMaintenanceService
         int processed = 0;
         foreach (var id in ids)
         {
-            if (await _checkout.TryReconcileObservedDispatchAsync(id, ct)) processed++;
-            _db.ChangeTracker.Clear();
+            try
+            {
+                if (await _checkout.TryReconcileObservedDispatchAsync(id, ct)) processed++;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception) when (!_shipping.IsSimulated)
+            {
+                _logger.LogWarning("Authenticated carrier reconciliation failed for shipment {ShipmentId}; intent remains unresolved.", id);
+            }
+            finally { _db.ChangeTracker.Clear(); }
         }
         if (_shipping.IsSimulated)
         {
@@ -117,12 +204,49 @@ public sealed class OperationalMaintenanceService
                 _db.ChangeTracker.Clear();
             }
         }
+        else
+        {
+            // Poll only existing confirmed GHN parcels, never create/charge/publish anything.
+            // Rotate bounded batches to avoid starving later parcels on a large store.
+            const int batchSize = 20;
+            var eligible = _db.Shipments.AsNoTracking().Where(s => s.CarrierMode == CarrierMode.Ghn &&
+                s.DispatchIntentState == DispatchIntentState.Confirmed && s.TrackingCode != null && s.ClientParcelReference != null &&
+                (s.Status == ShipmentStatus.Dispatched || s.Status == ShipmentStatus.InTransit || s.Status == ShipmentStatus.DeliveryFailed));
+            var count = await eligible.CountAsync(ct);
+            if (count > 0)
+            {
+                var offset = Math.Max(0, Volatile.Read(ref _carrierPollOffset)) % count;
+                var parcels = await eligible.OrderBy(s => s.Id).Skip(offset).Take(batchSize)
+                    .Select(s => new { s.Id, s.TrackingCode, s.ClientParcelReference }).ToListAsync(ct);
+                Volatile.Write(ref _carrierPollOffset, offset + parcels.Count >= count ? 0 : offset + parcels.Count);
+                foreach (var parcel in parcels)
+                {
+                    try
+                    {
+                        var observed = await _shipping.ObserveShipmentStatusAsync(parcel.TrackingCode!, parcel.ClientParcelReference!, ct);
+                        if (observed is not null && await _checkout.ProcessObservedCarrierStatusAsync(observed, ct)) processed++;
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                    catch (Exception)
+                    {
+                        // Do not write provider response payload, contact details, or credentials to logs.
+                        _logger.LogWarning("Authenticated carrier status poll failed for shipment {ShipmentId}; no change applied.", parcel.Id);
+                    }
+                    finally { _db.ChangeTracker.Clear(); }
+                }
+            }
+        }
         return processed;
     }
 
     public async Task<IReadOnlyList<Decorex.Api.Contracts.ActionCenterItemDto>> GetSellerActionCenterQueueAsync(CancellationToken ct)
     {
         var items = new List<Decorex.Api.Contracts.ActionCenterItemDto>();
+
+        var uncertainEmail = await _db.OutboxMessages.AsNoTracking().Where(m => m.Status == OutboxStatus.AmbiguousExternal)
+            .OrderByDescending(m => m.CreatedAtUtc).Take(20).Select(m => new { m.Id, m.CreatedAtUtc }).ToListAsync(ct);
+        foreach (var m in uncertainEmail)
+            items.Add(new("EmailDeliveryReview", "OutboxMessage", m.Id, "Email delivery result uncertain; check provider logs before retrying.", "High", "/seller/settings/integrations", m.CreatedAtUtc));
 
         var unmatched = await _db.PaymentTransactions
             .Where(t => t.Status == PaymentTransactionStatus.Unmatched)
@@ -635,7 +759,9 @@ public sealed class OperationalMaintenanceService
     {
         var now = nowOverrideUtc ?? DateTimeOffset.UtcNow;
         var resolvedWorker = string.IsNullOrWhiteSpace(workerId) ? $"worker-{Guid.NewGuid():N}"[..18] : workerId.Trim();
-        if (await _db.StoreSettings.AsNoTracking().AnyAsync(s => s.EmailProviderMode == "Disabled" || s.EmailProviderMode == "SandboxPendingCredentials", ct))
+        var requiredEmailMode = _email.IsSimulated ? "LocalSimulation" : "Smtp";
+        if (!_email.IsSimulated && !_configuration.GetValue<bool>("LiveProviders:SmtpIntegrationVerified")) return 0;
+        if (!await _db.StoreSettings.AsNoTracking().AnyAsync(s => s.EmailProviderMode == requiredEmailMode, ct))
             return 0; // Leave queued essential deliveries intact; don't send to a disabled provider.
 
 
@@ -647,7 +773,7 @@ public sealed class OperationalMaintenanceService
                 .FromSqlInterpolated($@"
                     SELECT * FROM ""OutboxMessages""
                     WHERE NOT ""Dispatched"" AND NOT ""DeadLettered""
-                      AND ""Status"" IN (0, 1, 3)
+                      AND ""Status"" IN (0, 1)
                       AND ""AttemptCount"" < 5
                       AND (""NextAttemptAtUtc"" IS NULL OR ""NextAttemptAtUtc"" <= {now})
                       AND (""Status"" <> 1 OR ""LeaseExpiresAtUtc"" IS NULL OR ""LeaseExpiresAtUtc"" <= {now})
@@ -824,11 +950,9 @@ public sealed class OperationalMaintenanceService
             }
             catch (Exception ex)
             {
-                var isAmbiguous = ex.Message.Contains("after sink accept", StringComparison.OrdinalIgnoreCase);
-                var nextStatus = item.AttemptCount >= 5
-                    ? OutboxStatus.DeadLettered
-                    : (isAmbiguous ? OutboxStatus.AmbiguousExternal : OutboxStatus.Pending);
-                var isDead = item.AttemptCount >= 5;
+                var isAmbiguous = ex is EmailDeliveryUnknownException || ex.Message.Contains("after sink accept", StringComparison.OrdinalIgnoreCase);
+                var nextStatus = isAmbiguous ? OutboxStatus.AmbiguousExternal : (item.AttemptCount >= 5 ? OutboxStatus.DeadLettered : OutboxStatus.Pending);
+                var isDead = !isAmbiguous && item.AttemptCount >= 5;
                 var backoffMinutes = Math.Pow(2, Math.Min(item.AttemptCount, 4));
                 var nextAttempt = now.AddMinutes(backoffMinutes);
                 // Redacted error diagnostic (NEVER persist raw exception message that might contain PII/emails/tokens!)
@@ -843,7 +967,7 @@ public sealed class OperationalMaintenanceService
                         .SetProperty(m => m.DeadLettered, isDead)
                         .SetProperty(m => m.NextAttemptAtUtc, nextAttempt)
                         .SetProperty(m => m.LeaseExpiresAtUtc, (DateTimeOffset?)null)
-                        .SetProperty(m => m.LastError, redactedError), ct);
+                        .SetProperty(m => m.LastError, redactedError), ct.IsCancellationRequested ? CancellationToken.None : ct);
 
                 _logger.LogWarning("Outbox dispatch failed for {MessageId} (attempt {Attempt}, status {Status}, errorType {ErrorType})",
                     item.Id, item.AttemptCount, nextStatus, ex.GetType().Name);

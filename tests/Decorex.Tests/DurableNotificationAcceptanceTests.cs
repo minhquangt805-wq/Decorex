@@ -653,7 +653,15 @@ public sealed class DurableNotificationAcceptanceTests(DecorexApiFactory factory
         faults.FailAi = true;
         try
         {
-            var fallback = await guest.PostAsJsonAsync("/api/v1/ai/ask", new AiSupportQueryRequest("Delivery?", "en"));
+            var directFaq = await guest.PostAsJsonAsync("/api/v1/ai/ask", new AiSupportQueryRequest("Delivery?", "en"));
+            directFaq.EnsureSuccessStatusCode();
+            Assert.Equal("LocalPublishedFaq", (await directFaq.Content.ReadFromJsonAsync<AiSupportQueryResponse>(Json))!.ProviderName);
+            var directProduct = await guest.PostAsJsonAsync("/api/v1/ai/ask", new AiSupportQueryRequest("Price and availability", "en", ProductId: product.Id));
+            directProduct.EnsureSuccessStatusCode();
+            Assert.Equal("LocalVerifiedCatalogFacts", (await directProduct.Content.ReadFromJsonAsync<AiSupportQueryResponse>(Json))!.ProviderName);
+            var hiddenFaq = await guest.PostAsJsonAsync("/api/v1/ai/ask", new AiSupportQueryRequest("Read draft", "en", FaqKey: "faq.ai-draft"));
+            Assert.Equal(HttpStatusCode.NotFound, hiddenFaq.StatusCode);
+            var fallback = await guest.PostAsJsonAsync("/api/v1/ai/ask", new AiSupportQueryRequest("Explain unusual combined courier packaging options", "en"));
             fallback.EnsureSuccessStatusCode();
             var faq = (await fallback.Content.ReadFromJsonAsync<AiSupportQueryResponse>(Json))!;
             Assert.Equal("ProviderUnavailable", faq.ProviderName);

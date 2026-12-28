@@ -26,6 +26,7 @@ public interface IPaymentProvider
     bool IsSimulated { get; }
     Task<PaymentQrResult> CreateQrIntentAsync(string paymentReference, long amountVnd, CancellationToken ct);
     bool VerifyWebhookSecret(string? suppliedAuthorizationHeader);
+    bool VerifyRecipientAccount(string? suppliedAccountNumber) => IsSimulated;
 
     /// <summary>
     /// Normalizes a provider-reported effective transfer timestamp into UTC.
@@ -63,7 +64,16 @@ public sealed record ShippingQuoteRequest(
     string ToProvinceCode,
     string ToWardCode,
     int TotalWeightGrams,
-    long CodAmountVnd);
+    long CodAmountVnd,
+    ShippingParcelDetails? Parcel = null);
+
+/// <summary>Shipment-specific approved destination and packed goods. No carrier recipient fields are fabricated.</summary>
+public sealed record ShippingParcelDetails(
+    string RecipientName, string RecipientPhone, string StreetLine,
+    int LengthCm, int WidthCm, int HeightCm, IReadOnlyList<ShippingParcelItem> Items);
+public sealed record ShippingParcelItem(
+    string Name, string Sku, int Quantity, long UnitPriceVnd,
+    int WeightGrams, int LengthCm, int WidthCm, int HeightCm);
 
 public sealed record ShippingQuoteResult(
     string ProviderName,
@@ -85,6 +95,9 @@ public interface IShippingProvider
     Task<ShippingQuoteResult> GetQuoteAsync(ShippingQuoteRequest request, CancellationToken ct);
     Task<DispatchShipmentResult> CreateShipmentAsync(string parcelReference, ShippingQuoteRequest request, CancellationToken ct);
     Task<DispatchShipmentResult?> LookupShipmentByReferenceAsync(string parcelReference, CancellationToken ct);
+    // Read-only carrier status observation; no provider financial evidence is inferred from status.
+    Task<ObservedCarrierStatus?> ObserveShipmentStatusAsync(string trackingCode, string parcelReference, CancellationToken ct)
+        => Task.FromResult<ObservedCarrierStatus?>(null);
 }
 
 public sealed record SentEmailRecord(string To, string Subject, string Body, DateTimeOffset SentAtUtc, bool IsSimulated);
@@ -138,7 +151,7 @@ public sealed class SimulationFaultInjector
 /// Independent external provider simulator store (persisted outside PostgreSQL transactions & DB backups)
 /// so dispatch failpoint, unknown-effect reconciliation, and cross-DB restore drills verify real external state.
 /// </summary>
-public sealed record ObservedCarrierStatus(string Id, string TrackingCode, Decorex.Api.Domain.Enums.ShipmentStatus Status, DateTimeOffset OccurredAtUtc);
+public sealed record ObservedCarrierStatus(string Id, string TrackingCode, Decorex.Api.Domain.Enums.ShipmentStatus Status, DateTimeOffset OccurredAtUtc, string? ParcelReference = null, string? ProviderName = null);
 
 public sealed class ExternalSimulatorStore
 {
@@ -369,18 +382,10 @@ public static class ProductionSafetyGuard
         }
 
         var providerSection = config.GetSection(ProviderOptions.SectionName);
-        var modes = new[]
-        {
-            providerSection["PaymentMode"],
-            providerSection["ShippingMode"],
-            providerSection["EmailMode"],
-            providerSection["AiMode"]
-        };
-
-        if (modes.Any(m => string.IsNullOrWhiteSpace(m) || string.Equals(m, "LocalSimulation", StringComparison.OrdinalIgnoreCase)))
-        {
-            throw new InvalidOperationException("FATAL: Production provider modes must be explicitly configured and cannot use simulation.");
-        }
+        bool ModeIs(string key, string value) => string.Equals(providerSection[key], value, StringComparison.OrdinalIgnoreCase);
+        if (!ModeIs("PaymentMode", "SePay") || !ModeIs("ShippingMode", "Ghn") || !ModeIs("EmailMode", "Smtp") ||
+            !(ModeIs("AiMode", "Disabled") || ModeIs("AiMode", CloudflareWorkersAiFreeAdapter.Mode)))
+            throw new InvalidOperationException("FATAL: Production requires exact supported provider modes; simulation, unknown modes and unverified generic AI are forbidden.");
 
         var jwtKey = config["Jwt:SigningKey"] ?? string.Empty;
         if (jwtKey.Length < 32 || jwtKey.Contains("dev-only", StringComparison.OrdinalIgnoreCase))
@@ -396,5 +401,21 @@ public static class ProductionSafetyGuard
                 "FATAL: Multi-instance Production requires a distributed SignalR backplane + cross-instance revocation pub/sub. " +
                 "Set SignalR:DeploymentTopology=SingleInstance ONLY when deploying a single API instance.");
         }
+        // Configuration presence does not certify live operation; it does prevent a typo/placeholder from enabling simulation or leaking credentials.
+        var live = config.GetSection("LiveProviders");
+        var webhookSecret = providerSection["SePayWebhookSecret"] ?? "";
+        if (webhookSecret.Length < 24 || webhookSecret.Contains("dev-", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(live["SePayBankAccountNumber"]) || string.IsNullOrWhiteSpace(live["SePayBankCode"]))
+            throw new InvalidOperationException("FATAL: Production SePay recipient and non-development webhook secret are required.");
+        if (string.IsNullOrWhiteSpace(live["GhnApiToken"]) || string.IsNullOrWhiteSpace(live["GhnShopId"]) ||
+            !string.Equals(live["GhnBaseUrl"]?.TrimEnd('/'), "https://online-gateway.ghn.vn", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("FATAL: Production GHN requires explicit live endpoint, token and shop mapping.");
+        if (new[] { "SmtpHost", "SmtpUsername", "SmtpPassword", "SmtpFromAddress" }.Any(k => string.IsNullOrWhiteSpace(live[k])) ||
+            live["SmtpFromAddress"]!.EndsWith(".local", StringComparison.OrdinalIgnoreCase) || live.GetValue<int>("SmtpPort", 587) == 465)
+            throw new InvalidOperationException("FATAL: Production SMTP requires explicit authenticated STARTTLS and a real sender address.");
+        if (ModeIs("AiMode", CloudflareWorkersAiFreeAdapter.Mode) &&
+            config.GetSection(CloudflareWorkersAiOptions.SectionName).Get<CloudflareWorkersAiOptions>()?.IsReady != true)
+            throw new InvalidOperationException("FATAL: Production Cloudflare AI must use explicit verified Workers Free configuration or be disabled.");
+
     }
 }

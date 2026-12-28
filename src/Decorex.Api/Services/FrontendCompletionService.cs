@@ -28,6 +28,7 @@ public sealed class FrontendCompletionService
     private readonly ActiveHubConnectionRegistry _hubRegistry;
     private readonly IDataProtector _passwordResetProtector;
     private readonly CheckoutPaymentShippingService _checkout;
+    private readonly IConfiguration _configuration;
 
     public FrontendCompletionService(
         AppDbContext db,
@@ -38,10 +39,11 @@ public sealed class FrontendCompletionService
         IAiProvider aiProvider,
         IHostEnvironment env,
         IHubContext<CommerceHub> hub,
-        LoyaltyLeaderboardService loyalty, ActiveHubConnectionRegistry hubRegistry, IDataProtectionProvider dataProtection, CheckoutPaymentShippingService checkout)
+        LoyaltyLeaderboardService loyalty, ActiveHubConnectionRegistry hubRegistry, IDataProtectionProvider dataProtection, CheckoutPaymentShippingService checkout, IConfiguration configuration)
     {
         _db = db;
         _checkout = checkout;
+        _configuration = configuration;
         _userManager = userManager;
         _email = email;
         _paymentProvider = paymentProvider;
@@ -129,8 +131,8 @@ public sealed class FrontendCompletionService
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
         await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(9042001);", ct);
         var settings = await _db.StoreSettings.FirstOrDefaultAsync(ct);
-        var paymentReady = settings is not null && !_env.IsProduction() && _paymentProvider.IsSimulated && settings.PaymentProviderMode == "LocalSimulation";
-        var shippingReady = settings is not null && !_env.IsProduction() && _shippingProvider.IsSimulated && settings.ShippingProviderMode == "LocalSimulation";
+        var paymentReady = settings is not null && (_paymentProvider.IsSimulated ? !_env.IsProduction() && settings.PaymentProviderMode == "LocalSimulation" : settings.PaymentProviderMode == "SePay" && settings.PaymentProviderVerified && _configuration.GetValue<bool>("LiveProviders:SePayIntegrationVerified"));
+        var shippingReady = settings is not null && (_shippingProvider.IsSimulated ? !_env.IsProduction() && settings.ShippingProviderMode == "LocalSimulation" : settings.ShippingProviderMode == "Ghn" && settings.ShippingProviderVerified && _configuration.GetValue<bool>("LiveProviders:GhnIntegrationVerified"));
         if (settings is not null && (settings.PaymentProviderVerified != paymentReady || settings.ShippingProviderVerified != shippingReady))
         {
             settings.PaymentProviderVerified = paymentReady;
@@ -145,7 +147,9 @@ public sealed class FrontendCompletionService
         }
         await tx.CommitAsync(ct);
         return new ProviderConnectionStatusDto(_paymentProvider.ProviderName, _paymentProvider.IsSimulated, paymentReady,
-            _shippingProvider.ProviderName, _shippingProvider.IsSimulated, shippingReady, _email.IsSimulated, _aiProvider.ProviderName, _aiProvider.IsSimulated);
+            _shippingProvider.ProviderName, _shippingProvider.IsSimulated, shippingReady, _email.IsSimulated, _aiProvider.ProviderName, _aiProvider.IsSimulated,
+            settings is not null && (_email.IsSimulated ? settings.EmailProviderMode == "LocalSimulation" : settings.EmailProviderMode == "Smtp" && _configuration.GetValue<bool>("LiveProviders:SmtpIntegrationVerified")),
+            settings is not null && (_aiProvider.IsSimulated ? settings.AiProviderMode == "LocalSimulation" : _aiProvider.ProviderName == CloudflareWorkersAiFreeAdapter.Mode && settings.AiProviderMode == CloudflareWorkersAiFreeAdapter.Mode && _configuration.GetValue<bool>("CloudflareAi:LiveSmokeVerified")));
     }
 
     // --- 4. Seller Full Catalog, Category, Occasion & PackingProfile CRUD ---

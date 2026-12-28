@@ -171,4 +171,70 @@ public sealed class Wave3A_OS03ExactTimelyAndConflictTests : IAsyncLifetime
         var receiptCount = await db.PaymentTransactions.CountAsync(t => t.ProviderTransactionId == txId);
         Assert.Equal(1, receiptCount);
     }
+
+    [Fact]
+    public async Task PaymentReference_ExactAdjustmentDoesNotCreditEmbeddedBaseReference()
+    {
+        var (customer, _) = await LoginAsync(DevelopmentDataSeeder.Customer1Email);
+        var addrs = await customer.GetFromJsonAsync<List<CustomerAddressDto>>("/api/v1/addresses", JsonOpts);
+        var prod = await _guest.GetFromJsonAsync<ProductDetailDto>("/api/v1/catalog/products/sunflower-crochet-bouquet", JsonOpts);
+        var order = await (await customer.PostAsJsonAsync("/api/v1/orders",
+            new PlaceOrderRequest(addrs![0].Id, BuyNowItem: new BuyNowItemInput(prod!.Variants[0].Id, 1))))
+            .Content.ReadFromJsonAsync<OrderDetailDto>(JsonOpts);
+        var original = order!.Obligations.First(o => o.Status == ObligationStatus.Pending && !o.IsEstimateOnly);
+        var adjustment = new Decorex.Api.Domain.Entities.PaymentObligation { OrderId = order.Id,
+            Type = ObligationType.ShippingAdjustment, Status = ObligationStatus.Pending, AmountVnd = 10_000,
+            PaymentReference = $"ADJ{original.PaymentReference}R2" };
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.PaymentObligations.Add(adjustment);
+            await db.SaveChangesAsync();
+        }
+
+        var id = $"REF-EXACT-{Guid.NewGuid():N}";
+        var response = await SendSePayWebhookAsync(new SePayWebhookPayload(id, "in", adjustment.AmountVnd,
+            $"CK ({adjustment.PaymentReference.ToLowerInvariant()})", "LocalSimulation", "000"));
+        response.EnsureSuccessStatusCode();
+        using var verify = _factory.Services.CreateScope();
+        var ctx = verify.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(0L, (await ctx.PaymentObligations.SingleAsync(o => o.Id == original.Id)).PaidAmountVnd);
+        Assert.Equal(adjustment.AmountVnd, (await ctx.PaymentObligations.SingleAsync(o => o.Id == adjustment.Id)).PaidAmountVnd);
+        var payment = await ctx.PaymentTransactions.SingleAsync(t => t.ProviderTransactionId == id);
+        Assert.Equal(adjustment.PaymentReference, payment.PaymentReference);
+        Assert.Equal(adjustment.Id, (await ctx.PaymentAllocations.SingleAsync(a => a.PaymentTransactionId == payment.Id)).PaymentObligationId);
+    }
+
+    [Fact]
+    public async Task PaymentReference_ActiveAndExpiredTokensRemainUnmatched_AndNotifySellerOnce()
+    {
+        var (customer, _) = await LoginAsync(DevelopmentDataSeeder.Customer1Email);
+        var addrs = await customer.GetFromJsonAsync<List<CustomerAddressDto>>("/api/v1/addresses", JsonOpts);
+        var prod = await _guest.GetFromJsonAsync<ProductDetailDto>("/api/v1/catalog/products/sunflower-crochet-bouquet", JsonOpts);
+        var variant = prod!.Variants[0].Id;
+        var (expiredOrder, expired, deadline) = await CreateAndExpireOrderAsync(customer, addrs![0].Id, variant);
+        var activeOrder = await (await customer.PostAsJsonAsync("/api/v1/orders",
+            new PlaceOrderRequest(addrs[0].Id, BuyNowItem: new BuyNowItemInput(variant, 1))))
+            .Content.ReadFromJsonAsync<OrderDetailDto>(JsonOpts);
+        var active = activeOrder!.Obligations.First(o => o.Status == ObligationStatus.Pending && !o.IsEstimateOnly);
+        var id = $"REF-AMBIG-{Guid.NewGuid():N}";
+        var payload = new SePayWebhookPayload(id, "in", expired.AmountVnd,
+            $"CK {active.PaymentReference} / {expired.PaymentReference}", "LocalSimulation", "000", deadline.AddSeconds(-1).ToString("O"));
+        var response = await SendSePayWebhookAsync(payload);
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<WebhookProcessingResult>(JsonOpts);
+        Assert.Equal("PreservedAsUnmatched", result!.Status);
+        Assert.Null(result.MatchedOrderId);
+        (await SendSePayWebhookAsync(payload)).EnsureSuccessStatusCode();
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var tx = await db.PaymentTransactions.SingleAsync(t => t.ProviderTransactionId == id);
+        Assert.Equal(PaymentTransactionStatus.Unmatched, tx.Status);
+        Assert.Null(tx.OrderId);
+        Assert.Equal(expired.AmountVnd, tx.AmountVnd);
+        Assert.False(await db.PaymentAllocations.AnyAsync(a => a.PaymentTransactionId == tx.Id));
+        Assert.Equal(OrderStatus.Cancelled, (await db.Orders.SingleAsync(o => o.Id == expiredOrder.Id)).Status);
+        Assert.Equal(0L, (await db.Orders.SingleAsync(o => o.Id == activeOrder.Id)).PaidAmountVnd);
+        Assert.True(await db.Notifications.AnyAsync(n => n.Category == "N14" && n.ResourceId == id && n.RequiredRole == "Seller"));
+    }
 }

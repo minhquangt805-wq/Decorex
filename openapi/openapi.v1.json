@@ -9391,6 +9391,15 @@
           },
           "consentToExternalAi": {
             "type": "boolean"
+          },
+          "productId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "faqKey": {
+            "type": "string",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -13066,6 +13075,12 @@
           },
           "aiIsSimulated": {
             "type": "boolean"
+          },
+          "emailReady": {
+            "type": "boolean"
+          },
+          "aiReady": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -13754,6 +13769,14 @@
             "nullable": true
           },
           "transactionDate": {
+            "type": "string",
+            "nullable": true
+          },
+          "code": {
+            "type": "string",
+            "nullable": true
+          },
+          "referenceCode": {
             "type": "string",
             "nullable": true
           }
@@ -15274,6 +15297,10 @@
           "allocatedAmountVnd": {
             "type": "integer",
             "format": "int64"
+          },
+          "success": {
+            "type": "boolean",
+            "readOnly": true
           }
         },
         "additionalProperties": false

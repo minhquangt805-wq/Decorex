@@ -84,9 +84,17 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<PolicyDocument> PolicyDocuments => Set<PolicyDocument>();
     public DbSet<PolicyVersion> PolicyVersions => Set<PolicyVersion>();
 
+    public DbSet<CloudflareAiDailyBudget> CloudflareAiDailyBudgets => Set<CloudflareAiDailyBudget>();
+    public DbSet<CloudflareAiBudgetReservation> CloudflareAiBudgetReservations => Set<CloudflareAiBudgetReservation>();
+
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
+
+        builder.Entity<CloudflareAiDailyBudget>().HasKey(x => x.DayUtc);
+        builder.Entity<CloudflareAiBudgetReservation>().HasOne<CloudflareAiDailyBudget>()
+            .WithMany().HasForeignKey(x => x.BudgetDayUtc).OnDelete(DeleteBehavior.Restrict);
+
 
         builder.Entity<LocalityProvince>(e =>
         {
